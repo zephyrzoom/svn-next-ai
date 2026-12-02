@@ -533,6 +533,30 @@ $('refresh-users').addEventListener('click', () => void act(loadUsers));
 
 /* ---------------- 仓库 ---------------- */
 
+const QUOTA_SOURCE_LABEL = {
+  RepoOverride: '单独设置', GlobalDefault: '继承默认', Fallback: '内置兜底',
+};
+
+/* 列表里的配额格：已用 / 上限 + 使用率条 + 配额来源。
+   用量是「本仓库独立计量、含历史版本」，与详情页数字同源（`GetQuota` 口径）。 */
+function quotaCell(repo) {
+  const quota = repo.quota;
+  if (!quota || !quota.effective) return '<span class="muted">—</span>';
+  const used = Number(quota.used_bytes || 0);
+  const limit = Number(quota.effective.bytes || 0);
+  const pct = limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+  const level = pct >= 90 ? 'bad' : pct >= 75 ? 'warn' : '';
+  const pctText = limit <= 0 ? '—'
+    : pct >= 99.95 ? '100%' : (pct > 0 && pct < 1 ? '<1%' : `${pct.toFixed(0)}%`);
+  const source = QUOTA_SOURCE_LABEL[quota.effective.source] || esc(quota.effective.source || '—');
+  return `<div class="quota-cell" title="已用 ${esc(humanBytes(used))} / 上限 ${esc(humanBytes(limit))}（${source}；按本仓库计量，含历史版本）">
+      <div class="quota-text">${esc(humanBytes(used))} <span class="muted">/ ${esc(humanBytes(limit))}</span>
+        <span class="badge ${level}">${pctText}</span></div>
+      <div class="quota-bar"><i class="${level}" style="width:${pct.toFixed(1)}%"></i></div>
+      <div class="quota-source">${source}</div>
+    </div>`;
+}
+
 async function loadRepos() {
   const data = await get('/repos');
   allRepos = data.items;
@@ -540,9 +564,9 @@ async function loadRepos() {
   tbody.innerHTML = data.items.length ? data.items.map((r) => `
     <tr data-id="${esc(r.repo_id)}" data-name="${esc(r.name)}">
       <td>${esc(r.name)}</td><td>r${esc(r.head_rev)}</td>
-      <td>${stateBadge(r.status)}</td><td class="muted">${esc(r.repo_id)}</td>
+      <td>${stateBadge(r.status)}</td><td>${quotaCell(r)}</td><td class="muted">${esc(r.repo_id)}</td>
       <td><button class="mini" data-action="detail">管理</button></td>
-    </tr>`).join('') : '<tr><td colspan="5">' + empty('还没有仓库') + '</td></tr>';
+    </tr>`).join('') : '<tr><td colspan="6">' + empty('还没有仓库') + '</td></tr>';
   const select = $('space-repo');
   const keep = selectedRepo || (allRepos[0] && allRepos[0].repo_id) || '';
   select.innerHTML = allRepos.map((r) => `<option value="${esc(r.repo_id)}">${esc(r.name)}</option>`).join('');
@@ -695,7 +719,7 @@ $('repo-quota-form').addEventListener('submit', (event) => {
       inherit: bytes === 0,
     });
     toast(bytes ? `仓库配额已保存：${humanBytes(bytes)}` : '仓库配额已恢复继承全局默认');
-    await loadRepoDetail();
+    await Promise.all([loadRepos(), loadRepoDetail()]);
   });
 });
 
@@ -704,7 +728,7 @@ $('inherit-quota').addEventListener('click', () => {
   void act(async () => {
     await put(`/repos/${encodeURIComponent(id)}/quota`, { quota_bytes: 0, inherit: true });
     toast('已恢复继承全局默认');
-    await loadRepoDetail();
+    await Promise.all([loadRepos(), loadRepoDetail()]);
   });
 });
 

@@ -2842,6 +2842,23 @@ impl ServerStore {
         Ok(value.and_then(|v| v.parse().ok()).unwrap_or(0))
     }
 
+    /// 仓库列表用的轻量用量：只取「生效配额 + 已用字节」，不展开 HEAD 树取文件数。
+    ///
+    /// 底层复用 `repo_stored_usage` 的 head_rev 缓存，列表反复刷新不会每次把历史树重走一遍；
+    /// 口径与 `usage()` 完全一致（本仓库独立计量、跳过已清理前缀）。
+    pub fn repo_quota_usage(&self, repo_id: &str) -> Result<(EffectiveQuota, u64)> {
+        let head_rev: i64 = self
+            .conn
+            .query_row(
+                "SELECT head_rev FROM repos WHERE repo_id = ?1",
+                params![repo_id],
+                |r| r.get(0),
+            )
+            .map_err(db("查询仓库失败"))?;
+        let (used_bytes, _) = self.repo_stored_usage(repo_id, head_rev)?;
+        Ok((self.effective_quota(repo_id)?, used_bytes))
+    }
+
     pub fn usage(&self, repo_id: &str) -> Result<UsageInfo> {
         let head_rev: i64 = self
             .conn

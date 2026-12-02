@@ -180,6 +180,14 @@ async function main() {
     check(res.status === 200 && res.data.data.items.length === 1, '管理端应能查看任意仓库成员');
     res = await api(base, `${repo}/quota`, { method: 'PUT', token, body: { quota_bytes: 2097152, inherit: false } });
     check(res.status === 200 && res.data.data.effective.bytes === 2097152, '单仓库配额覆盖失败');
+    // 仓库列表要能一眼看到每行的配额与用量（管理端「全部仓库」表的配额列）。
+    res = await api(base, '/api/repos', { token });
+    const listed = res.data.data.items.find((r) => r.repo_id === repoId);
+    check(!!listed && !!listed.quota, '仓库列表应带出配额信息');
+    check(listed.quota.effective.bytes === 2097152, '仓库列表的配额上限应与详情一致');
+    res = await api(base, `${repo}/quota`, { token });
+    check(listed.quota.used_bytes === res.data.data.usage.used_bytes,
+      '仓库列表的用量应与详情页同口径');
     res = await api(base, `${repo}/candidates`, { token });
     check(res.status === 200 && res.data.ok, '空间治理接口不可达');
     res = await api(base, `${repo}/status`, { method: 'POST', token, body: { status: 'Disabled' } });

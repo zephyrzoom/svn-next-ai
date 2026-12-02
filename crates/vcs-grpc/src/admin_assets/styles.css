@@ -168,6 +168,19 @@ tr:last-child td { border-bottom: none; }
 td .actions { display: flex; gap: 6px; align-items: center; }
 td select { width: 110px; }
 
+/* 仓库列表里的配额列：已用 / 上限 + 使用率条 + 来源 */
+.quota-cell { min-width: 176px; }
+.quota-text { font-size: 12px; white-space: nowrap; }
+.quota-text .badge { margin-left: 4px; }
+.quota-bar {
+  height: 4px; margin: 5px 0 3px; border-radius: 2px;
+  background: var(--line); overflow: hidden;
+}
+.quota-bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; }
+.quota-bar i.warn { background: #c98a13; }
+.quota-bar i.bad { background: var(--danger); }
+.quota-source { font-size: 11px; color: var(--muted); }
+
 .toast {
   position: fixed; right: 24px; bottom: 24px; z-index: 50;
   max-width: 420px; padding: 11px 16px; border-radius: 9px;

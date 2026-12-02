@@ -875,7 +875,20 @@ async fn repos(State(state): State<AdminState>, headers: HeaderMap) -> Response 
         let items = store.admin_list_repos(&session, None)?;
         // 已注销的仓库单独放回收站：混在「全部仓库」里会让人以为它还能用。
         let live: Vec<&RepoInfo> = items.iter().filter(|r| !r.status.is_deleted()).collect();
-        Ok(json!({ "items": live.iter().map(|r| repo_json(r)).collect::<Vec<_>>() }))
+        let mut out = Vec::with_capacity(live.len());
+        for repo in live {
+            let mut item = repo_json(repo);
+            // 配额与用量一起带出来，省得列表每行再单独请求一次；
+            // 用量走 head_rev 缓存，刷新列表不会每次都把历史树重走一遍。
+            if let Ok((quota, used_bytes)) = store.repo_quota_usage(&repo.repo_id) {
+                item["quota"] = json!({
+                    "effective": quota_json(&quota),
+                    "used_bytes": used_bytes,
+                });
+            }
+            out.push(item);
+        }
+        Ok(json!({ "items": out }))
     })
     .await
 }
