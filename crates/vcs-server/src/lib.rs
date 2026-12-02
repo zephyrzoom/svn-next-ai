@@ -42,6 +42,10 @@ pub use ldap::{
     authenticate_ldap, test_ldap_connection, DirectoryUser, LdapPublicConfig, LdapSettings,
     LdapTestOutcome, TlsMode,
 };
+mod release;
+pub use release::{
+    compare_versions, ClientRelease, ClientReleaseUpload, CLIENT_PLATFORMS, CLIENT_RELEASES_DIR,
+};
 
 const SERVER_SCHEMA: &str = include_str!("../../../schema/server.sql");
 
@@ -516,14 +520,17 @@ impl ServerStore {
 
         let secret = load_or_create_secret(&root)?;
         let signer = TokenSigner::new(secret.clone());
-        Ok(Self {
+        let store = Self {
             root,
             conn,
             objects,
             signer,
             secret,
             usage_cache: std::sync::Mutex::new(BTreeMap::new()),
-        })
+        };
+        // 中断的上传会留下暂存文件，启动时顺手清掉；清理失败不该让服务起不来。
+        let _ = store.sweep_client_release_staging();
+        Ok(store)
     }
 
     pub fn root(&self) -> &Path {

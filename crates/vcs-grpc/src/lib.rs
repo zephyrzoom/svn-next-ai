@@ -35,6 +35,9 @@ use vcs_core::{
 };
 use vcs_proto::vcs::repo::v1 as pb;
 use vcs_proto::vcs::repo::v1::auth_service_server::{AuthService, AuthServiceServer};
+use vcs_proto::vcs::repo::v1::client_update_service_server::{
+    ClientUpdateService, ClientUpdateServiceServer,
+};
 use vcs_proto::vcs::repo::v1::repo_admin_service_server::{
     RepoAdminService, RepoAdminServiceServer,
 };
@@ -70,7 +73,7 @@ pub const CHUNK_BYTES: usize = 1024 * 1024;
 /// 4 MiB，不抬会让多文件仓库的 `GetTree` 直接失败。
 pub const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 
-/// 把 `ServerStore` 包成三个 gRPC service。
+/// 把 `ServerStore` 包成四个 gRPC service（含免认证的版本分发）。
 #[derive(Clone)]
 pub struct Api {
     store: Store,
@@ -2860,9 +2863,149 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+// ---------------- ClientUpdateService ----------------
+//
+// 桌面客户端的版本分发：检查更新 + 分块下载安装包。
+//
+// 两个 RPC 都**免认证**：更新检查发生在登录之前（登录页也要能提示升级），
+// 安装包本身是发给全体使用者的产物，不含任何仓库数据。管理端上传/撤回走
+// HTTP 管理端（那里有管理员门），这里只读。
+
+fn release_info(release: &vcs_server::ClientRelease) -> pb::ClientReleaseInfo {
+    pb::ClientReleaseInfo {
+        release_id: release.release_id.clone(),
+        platform: release.platform.clone(),
+        version: release.version.clone(),
+        file_name: release.file_name.clone(),
+        size_bytes: release.size_bytes,
+        content_hash: release.content_hash.clone(),
+        notes: release.notes.clone(),
+        released_at: release.uploaded_at,
+    }
+}
+
+/// 已打开的安装包按 [`CHUNK_BYTES`] 一片片往外发：内存里只压着当前这一片，
+/// 几百 MiB 的安装包与几十 KiB 的补丁占用同样大小的内存。
+struct ReleaseStream {
+    file: std::fs::File,
+    total: u64,
+    sent: u64,
+    index: u32,
+    content_hash: String,
+    done: bool,
+}
+
+impl Iterator for ReleaseStream {
+    type Item = Result<pb::ClientReleaseChunk, Status>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let mut buf = vec![0u8; CHUNK_BYTES];
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            match std::io::Read::read(&mut self.file, &mut buf[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(err) => {
+                    self.done = true;
+                    return Some(Err(Status::internal(format!("读取安装包失败：{err}"))));
+                }
+            }
+        }
+        if filled == 0 {
+            // 文件比记录里的短（被人从磁盘上改过）：发一个空的收尾包，
+            // 让客户端拿到 last 并用自己的哈希校验失败，而不是一直等下去。
+            self.done = true;
+            return Some(Ok(pb::ClientReleaseChunk {
+                index: self.index,
+                data: Vec::new(),
+                last: true,
+                total_bytes: self.total,
+                content_hash: self.content_hash.clone(),
+            }));
+        }
+        buf.truncate(filled);
+        self.sent += filled as u64;
+        let last = self.sent >= self.total;
+        let message = pb::ClientReleaseChunk {
+            index: self.index,
+            data: buf,
+            last,
+            total_bytes: self.total,
+            content_hash: self.content_hash.clone(),
+        };
+        self.index += 1;
+        if last {
+            self.done = true;
+        }
+        Some(Ok(message))
+    }
+}
+
+#[tonic::async_trait]
+impl ClientUpdateService for RepoApi {
+    async fn check_client_update(
+        &self,
+        request: Request<pb::CheckClientUpdateRequest>,
+    ) -> Result<Response<pb::CheckClientUpdateResponse>, Status> {
+        let req = request.into_inner();
+        let result = {
+            let store = self.api.store();
+            store.client_update_for(&req.platform, &req.current_version)
+        };
+        match result {
+            Ok(latest) => {
+                let available = latest.is_some();
+                Ok(Response::new(pb::CheckClientUpdateResponse {
+                    status: Some(status_ok()),
+                    update_available: available,
+                    latest: latest.as_ref().map(release_info),
+                }))
+            }
+            Err(err) => Ok(Response::new(pb::CheckClientUpdateResponse {
+                status: Some(status_err(&err)),
+                ..Default::default()
+            })),
+        }
+    }
+
+    type DownloadClientReleaseStream =
+        Pin<Box<dyn tokio_stream::Stream<Item = Result<pb::ClientReleaseChunk, Status>> + Send>>;
+
+    async fn download_client_release(
+        &self,
+        request: Request<pb::DownloadClientReleaseRequest>,
+    ) -> Result<Response<Self::DownloadClientReleaseStream>, Status> {
+        let req = request.into_inner();
+        let found = {
+            let store = self.api.store();
+            store.client_release_by_id(&req.release_id)
+        };
+        let (release, path) = found
+            .map_err(|e| Status::internal(format!("{:?}: {}", e.code, e.message)))?
+            .ok_or_else(|| Status::not_found("安装包不存在（可能已被管理员删除）"))?;
+        // 撤回的版本仍然允许下载：已经装了问题版本的客户端要能重新拿到同一份文件。
+        let file = std::fs::File::open(&path)
+            .map_err(|e| Status::internal(format!("打开安装包失败：{e}")))?;
+        let stream = tokio_stream::iter(ReleaseStream {
+            file,
+            total: release.size_bytes,
+            sent: 0,
+            index: 0,
+            content_hash: release.content_hash.clone(),
+            done: false,
+        });
+        Ok(Response::new(
+            Box::pin(stream) as Self::DownloadClientReleaseStream
+        ))
+    }
+}
+
 // ---------------- 装配与启动 ----------------
 
-/// 把三个 service 装进一个 tonic router。
+/// 把四个 service 装进一个 tonic router。
 ///
 /// 单独暴露 `router` 是为了测试能在进程内起服务：`serve_with_incoming` 可以用
 /// 内核分配的端口（`:0`），不必在 CI 上抢固定端口。
@@ -2874,6 +3017,12 @@ pub fn router(store: Store) -> tonic::transport::server::Router {
     tonic::transport::Server::builder()
         .add_service(
             AuthServiceServer::new(AuthApi::new(store.clone()))
+                .max_decoding_message_size(MAX_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_MESSAGE_BYTES),
+        )
+        .add_service(
+            // 版本分发：免认证（登录前就要能检查更新），见 ClientUpdateService 的实现注释。
+            ClientUpdateServiceServer::new(RepoApi::new(store.clone()))
                 .max_decoding_message_size(MAX_MESSAGE_BYTES)
                 .max_encoding_message_size(MAX_MESSAGE_BYTES),
         )

@@ -1229,3 +1229,180 @@ button.ghost:disabled:hover {
   color: var(--muted);
   padding: 6px 2px;
 }
+
+/* ---------- 帮助页：左侧目录 + 右侧说明书 ---------- */
+
+/* 帮助入口固定贴在身份区上方，不抢仓库列表的空间，也不参与「常用」排序 */
+.nav-help {
+  flex: 0 0 auto;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 7px 10px;
+  border-radius: 7px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.nav-help:hover {
+  background: var(--panel);
+  color: var(--accent);
+}
+
+.help-layout {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.help-toc {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 0;
+  border-right: 1px solid var(--line);
+}
+
+.help-toc a {
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 12px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.help-toc a:hover {
+  background: var(--panel);
+  color: var(--accent);
+}
+
+.help-body {
+  min-width: 0;
+}
+
+.help-body .card h2 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+
+.help-body ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  line-height: 1.65;
+  color: var(--ink);
+}
+
+.help-body code {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
+.help-version-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+
+.help-body .faq {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.help-body .faq dt {
+  font-weight: 600;
+}
+
+.help-body .faq dd {
+  margin: 0 0 4px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+/* 更新进度条：复用配额的视觉，单独一套 id 以免和容量卡片互相覆盖 */
+.update-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: #eceae2;
+  overflow: hidden;
+  margin: 10px 0 8px;
+}
+
+.update-bar i {
+  display: block;
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 0.15s linear;
+}
+
+/* ---------- 更新提醒弹窗 ---------- */
+
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(44, 44, 42, 0.28);
+  padding: 24px;
+}
+
+.modal-card {
+  width: min(520px, 100%);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 20px 22px 18px;
+  box-shadow: 0 18px 48px rgba(30, 30, 28, 0.18);
+}
+
+.modal-card h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+
+.modal-card .update-notes {
+  margin: 10px 0 0;
+  max-height: 180px;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+}
+
+.modal-card .row {
+  margin-top: 14px;
+}
+
+/* 主按钮禁用时保持可读：不透明度降到 0.45 会让白字糊成一片 */
+button.primary:disabled {
+  opacity: 0.62;
+}
+
+button.primary:disabled:hover {
+  background: var(--accent);
+}

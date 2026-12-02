@@ -30,6 +30,8 @@ struct Harness {
     root: std::path::PathBuf,
     addr: std::net::SocketAddr,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    /// 与线上服务共用同一份存储：版本分发的用例要直接往库里塞安装包。
+    store: Store,
 }
 
 impl Harness {
@@ -55,11 +57,12 @@ impl Harness {
             store.bootstrap_admin("alice", "张爱丽", PASSWORD).unwrap();
         }
         let store: Store = Arc::new(Mutex::new(store));
-        let (addr, shutdown, _handle) = serve_in_background(store).await.unwrap();
+        let (addr, shutdown, _handle) = serve_in_background(store.clone()).await.unwrap();
         Self {
             root,
             addr,
             shutdown: Some(shutdown),
+            store,
         }
     }
 
@@ -1453,4 +1456,134 @@ async fn recycle_bin_rpcs_round_trip() {
         missing.status.unwrap().code,
         pb::ErrorCode::RepoNotFound as i32
     );
+}
+
+/// 客户端版本分发：管理端上传的安装包对客户端可见，并且能分块完整下发。
+///
+/// 这条链路没有鉴权（登录前就要能检查更新），所以断言重点在「内容对不对」：
+/// 版本比较、last 标记、分块顺序、以及下载回来的字节与原文件完全一致。
+#[tokio::test]
+async fn client_release_is_pushed_and_streams_back() {
+    use vcs_proto::vcs::repo::v1::client_update_service_client::ClientUpdateServiceClient;
+
+    let h = Harness::start("client-update").await;
+
+    // 2.5 MiB：跨过 1 MiB 分块阈值，确保真的走了多片。
+    let payload: Vec<u8> = (0..2_500_000usize).map(|i| (i * 31 % 251) as u8).collect();
+    let staged = h.root.join("installer.bin");
+    std::fs::write(&staged, &payload).unwrap();
+    let (hash, size) = vcs_core::hash_file(&staged).unwrap();
+    let hash_hex = vcs_core::to_hex(&hash);
+
+    let token = login(&h, "alice", PASSWORD).await;
+    let release_id = {
+        let guard = h.store.lock().unwrap();
+        let session = guard.authenticate(&token).unwrap();
+        let release = guard
+            .create_client_release(
+                &session,
+                vcs_server::ClientReleaseUpload {
+                    platform: "darwin",
+                    version: "0.2.0",
+                    file_name: "svn-next-0.2.0.dmg",
+                    staged: &staged,
+                    content_hash: &hash_hex,
+                    size_bytes: size,
+                    notes: "修复大文件更新",
+                },
+            )
+            .unwrap();
+        release.release_id
+    };
+
+    let mut update = ClientUpdateServiceClient::new(h.channel().await);
+
+    // 旧客户端：有新版本，且返回的就是刚上传的那一份。
+    let resp = update
+        .check_client_update(Request::new(pb::CheckClientUpdateRequest {
+            platform: "darwin".into(),
+            current_version: "0.1.0".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.status.unwrap().code, pb::ErrorCode::Ok as i32);
+    assert!(resp.update_available);
+    let latest = resp.latest.expect("应有最新版本");
+    assert_eq!(latest.version, "0.2.0");
+    assert_eq!(latest.size_bytes, size);
+    assert_eq!(latest.content_hash, hash_hex);
+    assert_eq!(latest.file_name, "svn-next-0.2.0.dmg");
+
+    // 已经是最新版的客户端：不该再收到推送。
+    let resp = update
+        .check_client_update(Request::new(pb::CheckClientUpdateRequest {
+            platform: "darwin".into(),
+            current_version: "0.2.0".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!resp.update_available, "同版本不该提示更新");
+
+    // Windows 平台没人上传过：没有任何推送。
+    let resp = update
+        .check_client_update(Request::new(pb::CheckClientUpdateRequest {
+            platform: "windows".into(),
+            current_version: "0.1.0".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(resp.latest.is_none());
+
+    // 下载：按 index 连续、最后一片带 last，拼起来与原文件逐字节相同。
+    let mut stream = update
+        .download_client_release(Request::new(pb::DownloadClientReleaseRequest {
+            release_id: release_id.clone(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    let mut collected: Vec<u8> = Vec::new();
+    let mut next_index = 0u32;
+    let mut saw_last = false;
+    while let Some(chunk) = stream.message().await.unwrap() {
+        assert_eq!(chunk.index, next_index, "分块序号必须连续");
+        assert_eq!(chunk.content_hash, hash_hex);
+        assert_eq!(chunk.total_bytes, size);
+        next_index += 1;
+        collected.extend_from_slice(&chunk.data);
+        if chunk.last {
+            saw_last = true;
+            break;
+        }
+    }
+    assert!(saw_last, "最后一片必须带 last");
+    assert_eq!(collected.len() as u64, size);
+    assert_eq!(collected, payload, "下载内容必须与原安装包一致");
+
+    // 撤回后不再推送，但文件仍可下载（装了问题版本的客户端要能回滚重装）。
+    {
+        let guard = h.store.lock().unwrap();
+        let session = guard.authenticate(&token).unwrap();
+        guard
+            .set_client_release_withdrawn(&session, &release_id, true)
+            .unwrap();
+    }
+    let resp = update
+        .check_client_update(Request::new(pb::CheckClientUpdateRequest {
+            platform: "darwin".into(),
+            current_version: "0.1.0".into(),
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(!resp.update_available, "已撤回的版本不该再被推送");
+    assert!(update
+        .download_client_release(Request::new(pb::DownloadClientReleaseRequest {
+            release_id,
+        }))
+        .await
+        .is_ok());
 }

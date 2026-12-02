@@ -1,8 +1,16 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  shell,
+  type MenuItemConstructorOptions,
+} from 'electron';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { VcsError, VcsClient, type UserInfo } from './client';
+import { VcsError, VcsClient, type ClientReleaseDto, type UserInfo } from './client';
 import {
   checkoutRepo,
   commitWorkingCopy,
@@ -24,6 +32,7 @@ import {
 } from './settings';
 import * as wc from './wc';
 import type { ConflictChoice } from './wc';
+import { checkForUpdate, currentVersion, downloadUpdate, hostPlatform, updatesDir } from './update';
 
 /**
  * Electron 主进程：**唯一**发起网络与文件操作的地方，渲染进程只通过 preload 暴露的
@@ -89,6 +98,10 @@ function createWindow(): void {
       sandbox: true,
     },
   });
+  mainWindow = win;
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
   // 静态资源由 `npm run build` 同步到 dist/renderer/。万一缺失，别只留一个白窗口：
   // 把路径和原因直接弹出来，方便定位是没构建还是文件被清掉了。
   const page = path.join(__dirname, '../renderer/index.html');
@@ -100,6 +113,100 @@ function createWindow(): void {
       `无法加载界面文件：\n${page}\n\n请先执行 npm run build（会把 src/renderer 同步到 dist/renderer）。\n\n${message}`,
     );
   });
+}
+
+/** 当前主窗口。菜单项与「检查更新」的结果都往它身上投递。 */
+let mainWindow: BrowserWindow | null = null;
+
+// ---------------- 应用菜单 ----------------
+
+/** 菜单项 → 渲染层的一个动作。窗口可能还没建好（启动瞬间），丢了也不会出事。 */
+function sendMenuCommand(command: 'help' | 'update'): void {
+  const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  if (win && !win.isDestroyed()) win.webContents.send('app:menu', command);
+}
+
+/**
+ * 应用菜单：编辑 / 视图 / 帮助。
+ *
+ * 为什么自建菜单：默认菜单里没有「帮助」，而「使用帮助」是用户唯一能在客户端内
+ * 找到全部功能说明的入口。自建时务必保留编辑与视图两组——macOS 上快捷键
+ * （Cmd+C / Cmd+V / 缩放）依赖菜单里的 role 才生效，删掉它们等于把输入框废掉。
+ */
+function buildMenu(): void {
+  const template: MenuItemConstructorOptions[] = [];
+  if (process.platform === 'darwin') template.push({ role: 'appMenu' });
+  template.push({
+    label: '文件',
+    submenu:
+      process.platform === 'darwin'
+        ? [{ role: 'close' }, { role: 'quit' }]
+        : [{ role: 'quit' }],
+  });
+  template.push({
+    label: '编辑',
+    submenu: [
+      { role: 'undo' },
+      { role: 'redo' },
+      { type: 'separator' },
+      { role: 'cut' },
+      { role: 'copy' },
+      { role: 'paste' },
+      { role: 'selectAll' },
+    ],
+  });
+  template.push({
+    label: '视图',
+    submenu: [
+      { role: 'reload' },
+      { role: 'forceReload' },
+      { role: 'toggleDevTools' },
+      { type: 'separator' },
+      { role: 'resetZoom' },
+      { role: 'zoomIn' },
+      { role: 'zoomOut' },
+      { type: 'separator' },
+      { role: 'togglefullscreen' },
+    ],
+  });
+  template.push({
+    label: '帮助',
+    submenu: [
+      {
+        label: '使用帮助',
+        accelerator: 'F1',
+        click: () => sendMenuCommand('help'),
+      },
+      {
+        label: '检查更新…',
+        click: () => sendMenuCommand('update'),
+      },
+      { type: 'separator' },
+      { label: '关于 svn-next', click: () => void showAbout() },
+    ],
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+async function showAbout(): Promise<void> {
+  const prefs = loadPrefs();
+  const detail = [
+    `版本 ${currentVersion()}（${hostPlatform()}）`,
+    `Electron ${process.versions.electron} · Chromium ${process.versions.chrome}`,
+    `服务端：${prefs.target || '未配置'}`,
+    '',
+    '桌面端只负责仓库使用；用户、审批、配额与客户端版本等治理在服务端 Web 管理端。',
+  ].join('\n');
+  const options = {
+    type: 'info' as const,
+    title: '关于 svn-next',
+    message: `svn-next ${currentVersion()}`,
+    detail,
+    buttons: ['好的'],
+  };
+  const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
+  if (win) await dialog.showMessageBox(win, options);
+  else await dialog.showMessageBox(options);
 }
 
 const NOT_WIRED = '该功能在桌面端不可用，请使用服务端 Web 管理端';
@@ -506,6 +613,81 @@ ipcMain.handle('vcs:purge', (_event, repoId: string, paths: string[], reason = '
   wrap(async () => requireClient().purge(repoId, paths, reason)),
 );
 
+// ---------------- 应用信息与客户端更新 ----------------
+
+/**
+ * 版本检查 / 下载用哪个地址。优先当前登录地址，其次上次登录留下的地址，
+ * 最后才是打包注入的默认地址——这样「换了服务器还没登录」也能在登录页查到更新。
+ *
+ * 更新接口免认证，所以不需要 token；但地址必须是用户自己配置的那一个，
+ * 不能凭默认值去问一台无关的服务器「我该升级到什么版本」。
+ */
+function updateTarget(target?: string): string {
+  return (target || '').trim() || session?.target || loadPrefs().target;
+}
+
+ipcMain.handle('vcs:appInfo', () =>
+  wrap(async () => ({
+    version: currentVersion(),
+    platform: hostPlatform(),
+    updatesDir: updatesDir(),
+  })),
+);
+
+/** 检查更新：有已连接的 client 就复用，没有就临时建一条（只查版本，用完即关）。 */
+ipcMain.handle('vcs:checkUpdate', (_event, target?: string) =>
+  wrap(async () => {
+    const resolved = updateTarget(target);
+    if (!resolved) throw new Error('还没有可用的服务器地址，请先在设置里填写');
+    const probe = client ?? new VcsClient(resolved);
+    try {
+      return await checkForUpdate(probe);
+    } finally {
+      if (probe !== client) probe.close();
+    }
+  }),
+);
+
+ipcMain.handle('vcs:downloadUpdate', (_event, release: ClientReleaseDto, target?: string) =>
+  wrap(async () => {
+    if (!release || !release.releaseId) throw new Error('缺少版本信息，请重新检查更新');
+    const resolved = updateTarget(target);
+    if (!resolved) throw new Error('还没有可用的服务器地址，请先在设置里填写');
+    const probe = client ?? new VcsClient(resolved);
+    try {
+      return await downloadUpdate(probe, release, (received, total) => {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (win.isDestroyed()) continue;
+          win.webContents.send('app:updateProgress', {
+            releaseId: release.releaseId,
+            received,
+            total,
+          });
+        }
+      });
+    } finally {
+      if (probe !== client) probe.close();
+    }
+  }),
+);
+
+/** 打开已下载的安装包。只允许打开 `<userData>/updates/` 里的文件。 */
+ipcMain.handle('vcs:openUpdateFile', (_event, file: string) =>
+  wrap(async () => {
+    const dir = path.resolve(updatesDir());
+    const resolved = path.resolve(file || '');
+    if (resolved !== dir && !resolved.startsWith(dir + path.sep)) {
+      throw new Error('只能打开本客户端下载的安装包');
+    }
+    if (!fs.existsSync(resolved)) {
+      throw new Error('安装包已不在原位置，请重新下载');
+    }
+    const failure = await shell.openPath(resolved);
+    if (failure) throw new Error(`无法打开安装包：${failure}`);
+    return { path: resolved };
+  }),
+);
+
 // ---------------- 预留占位通道 ----------------
 // 桌面端不调用；保留仅为维持既有 IPC 契约，实现仍是 notWired。
 ipcMain.handle('vcs:getHead', notWired);
@@ -513,7 +695,10 @@ ipcMain.handle('vcs:getRegistration', notWired);
 ipcMain.handle('vcs:getRepoCreation', notWired);
 ipcMain.handle('vcs:checkPassword', notWired);
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  buildMenu();
+  createWindow();
+});
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });

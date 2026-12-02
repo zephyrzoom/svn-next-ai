@@ -176,6 +176,7 @@ function setView(view) {
   const loaders = {
     overview: loadOverview, approvals: loadApprovals, users: loadUsers,
     repos: loadRepos, quota: loadQuota, ldap: loadLdap, space: loadSpace,
+    clients: loadClients,
   };
   if (loaders[view]) void act(loaders[view]);
 }
@@ -845,6 +846,153 @@ $('test-ldap').addEventListener('click', () => {
 });
 
 $('refresh-ldap').addEventListener('click', () => void act(loadLdap));
+
+/* ---------------- 客户端版本 ---------------- */
+
+/* 平台名只做展示映射；接口里始终是 darwin / windows / linux。 */
+const PLATFORM_LABEL = { darwin: 'macOS', windows: 'Windows', linux: 'Linux' };
+
+let clientReleases = [];
+
+/* 「推送中」只给真正会被下发的那一行（同平台版本号最高且未撤回）。
+   列表里同时存在 0.1.5 和 0.2.0 时，旧版本写成「旧版本」而不是也标成推送中。 */
+function releaseRow(row, latest) {
+  const current = latest && latest[row.platform];
+  const isCurrent = !row.withdrawn && current && current.release_id === row.release_id;
+  const badge = row.withdrawn
+    ? '<span class="badge">已撤回</span>'
+    : isCurrent
+      ? '<span class="badge ok">推送中</span>'
+      : '<span class="badge">旧版本</span>';
+  return `<tr data-id="${esc(row.release_id)}">
+    <td>${esc(PLATFORM_LABEL[row.platform] || row.platform)}</td>
+    <td>${esc(row.version)}</td>
+    <td>${badge}</td>
+    <td class="wrap">${esc(row.file_name)}</td>
+    <td>${esc(humanBytes(row.size_bytes))}</td>
+    <td>${esc(fmtTime(row.uploaded_at))}</td>
+    <td class="wrap">${esc(row.notes || '—')}</td>
+    <td>
+      <button class="ghost" data-act="withdraw" data-withdrawn="${row.withdrawn ? '0' : '1'}">${row.withdrawn ? '恢复推送' : '撤回'}</button>
+      <button class="ghost danger" data-act="delete">删除</button>
+    </td>
+  </tr>`;
+}
+
+async function loadClients() {
+  const data = await get('/client-releases');
+  clientReleases = data.items || [];
+  const latest = data.latest || {};
+  $('clients-latest').textContent = Object.keys(PLATFORM_LABEL)
+    .map((platform) => {
+      const item = latest[platform];
+      return `${PLATFORM_LABEL[platform]} ${item ? 'v' + item.version : '—'}`;
+    })
+    .join(' · ');
+  $('clients-table').querySelector('tbody').innerHTML = clientReleases.length
+    ? clientReleases.map((row) => releaseRow(row, latest)).join('')
+    : '<tr><td colspan="8" class="empty">还没有上传过客户端版本</td></tr>';
+}
+
+$('refresh-clients').addEventListener('click', () => void act(loadClients));
+
+$('clients-table').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-act]');
+  if (!button) return;
+  const id = button.closest('tr').dataset.id;
+  const row = clientReleases.find((item) => item.release_id === id);
+  if (!row) return;
+  void act(async () => {
+    if (button.dataset.act === 'withdraw') {
+      const withdrawn = button.dataset.withdrawn === '1';
+      await post(`/client-releases/${encodeURIComponent(id)}/withdraw`, { withdrawn });
+      toast(withdrawn ? `已撤回 ${row.version}，推送回落到次高版本` : `已恢复推送 ${row.version}`);
+      await loadClients();
+      return;
+    }
+    if (!window.confirm(`彻底删除 ${row.version} 的安装包？删除后已安装该版本的客户端也拿不到这份文件。`)) return;
+    await del(`/client-releases/${encodeURIComponent(id)}`);
+    toast(`已删除 ${row.version}`);
+    await loadClients();
+  });
+});
+
+/* 上传用 XHR 而不是 fetch：只有 XHR 能拿到上传进度，几百 MiB 的安装包
+   不给进度条就没法判断是卡住还是在传。 */
+$('upload-release-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = $('upload-release-form');
+  const fileInput = $('release-file');
+  const file = fileInput.files && fileInput.files[0];
+  if (!file) {
+    toast('请选择要上传的安装包', true);
+    return;
+  }
+  const body = new FormData();
+  body.append('platform', form.platform.value);
+  body.append('version', form.version.value.trim());
+  body.append('notes', form.notes.value);
+  body.append('file', file, file.name);
+
+  const bar = $('upload-bar');
+  const fill = $('upload-fill');
+  const label = $('upload-progress');
+  const button = form.querySelector('button[type="submit"]');
+  button.disabled = true;
+  bar.classList.remove('hidden');
+  fill.style.width = '0%';
+  label.textContent = `上传中… 0%（${humanBytes(file.size)}）`;
+
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/client-releases');
+  if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+  xhr.upload.addEventListener('progress', (progress) => {
+    if (!progress.lengthComputable) return;
+    const percent = Math.round((progress.loaded / progress.total) * 100);
+    fill.style.width = `${percent}%`;
+    label.textContent = `上传中… ${percent}%（${humanBytes(progress.loaded)} / ${humanBytes(progress.total)}）`;
+  });
+  const reset = () => {
+    button.disabled = false;
+    bar.classList.add('hidden');
+  };
+  xhr.addEventListener('load', () => {
+    reset();
+    let body2 = null;
+    try {
+      body2 = JSON.parse(xhr.responseText);
+    } catch {
+      body2 = null;
+    }
+    if (xhr.status === 401 || xhr.status === 403) {
+      signOut();
+      label.textContent = '';
+      toast('登录已失效，请重新登录', true);
+      return;
+    }
+    if (!body2 || !body2.ok) {
+      label.textContent = '';
+      toast((body2 && body2.message) || `上传失败（HTTP ${xhr.status}）`, true);
+      return;
+    }
+    const release = body2.data.release;
+    label.textContent = `已推送 v${release.version}（${humanBytes(release.size_bytes)}）`;
+    toast(`v${release.version} 已上传，低于它的客户端会收到升级提示`);
+    form.reset();
+    void act(loadClients);
+  });
+  xhr.addEventListener('error', () => {
+    reset();
+    label.textContent = '';
+    toast('上传失败：无法连接服务端', true);
+  });
+  xhr.addEventListener('abort', () => {
+    reset();
+    label.textContent = '';
+    toast('已取消上传');
+  });
+  xhr.send(body);
+});
 
 /* ---------------- 空间治理 ---------------- */
 

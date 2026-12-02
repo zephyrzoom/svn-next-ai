@@ -136,6 +136,30 @@ const state = {
     loading: false,
     busy: false,
   },
+  /** 帮助页：记住从哪个视图进来，返回时回到原处。 */
+  help: { from: 'empty' },
+  /**
+   * 版本更新。`latest` 是服务端说「比当前版本新」的那一份；`downloadedPath`
+   * 是已经下载并校验通过的安装包路径（没校验通过不会填）。
+   */
+  update: {
+    current: '',
+    platform: '',
+    dir: '',
+    checking: false,
+    checked: false,
+    checkedAt: 0,
+    latest: null,
+    downloading: false,
+    progress: 0,
+    total: 0,
+    downloadedPath: '',
+    /** 已下载安装包对应的 releaseId：轮询到别的版本时才需要重新下载。 */
+    downloadedId: '',
+    error: '',
+    /** 本次运行内点过「稍后提醒」的版本：同一个版本不再自动弹窗。 */
+    dismissed: '',
+  },
 };
 
 const el = (id) => document.getElementById(id);
@@ -357,6 +381,8 @@ function showLogin(message = '') {
   el('auth-screen').classList.remove('hidden');
   document.title = 'svn-next';
   clearBanner();
+  // 退出登录 / 会话失效时不该还留着一个「发现新版本」的弹窗挡在登录页上。
+  hideUpdateModal();
   closeSettings();
   setAuthMode('login');
   el('password').value = '';
@@ -407,6 +433,8 @@ async function applySession(session, { target = '', resumed = false } = {}) {
   state.checkoutOpen = false;
   await loadRepos();
   banner(resumed ? `已用保存的凭证恢复会话：${user.displayName || user.username}` : '');
+  // 登录（或恢复会话）之后问一次有没有新版本：装了旧版本的机器一启动就能看到提示。
+  void checkUpdate({ auto: true });
 }
 
 async function doRegister() {
@@ -2323,8 +2351,211 @@ async function disconnect() {
   state.repoUsage = {};
   state.checkoutOpen = false;
   el('dir').value = '';
+  // 更新状态里带着「已下载的安装包路径」：换账号 / 换地址后不该还留着上一台服务器的包。
+  state.update.latest = null;
+  state.update.downloadedPath = '';
+  state.update.downloadedId = '';
+  state.update.checked = false;
+  state.update.progress = 0;
   renderWcBar();
   showLogin('已退出登录。');
+}
+
+// ---------------- 帮助与版本更新 ----------------
+//
+// 帮助页是客户端内唯一的说明书：菜单「帮助 → 使用帮助」（F1）与左下角入口都进这里。
+// 版本更新同理：服务端上传新版本后，客户端启动时问一次「有没有比我新的」，
+// 有就弹一次提醒；下载走 gRPC 流式传输，下完必须哈希对上才会交出去。
+
+/** 当前可见的顶层视图名（帮助页要记住「从哪来」，返回时回到原处）。 */
+function currentViewName() {
+  for (const view of document.querySelectorAll('.view')) {
+    if (!view.classList.contains('hidden')) return view.dataset.view;
+  }
+  return state.selectedRepoId ? 'repo' : 'empty';
+}
+
+function openHelp() {
+  const here = currentViewName();
+  if (here !== 'help') state.help.from = here;
+  setView('help');
+  renderUpdateState();
+  void refreshAppInfo();
+}
+
+function closeHelp() {
+  const back = state.help.from && state.help.from !== 'help'
+    ? state.help.from
+    : state.selectedRepoId
+      ? 'repo'
+      : 'empty';
+  setView(back);
+}
+
+/** 应用版本来自主进程（打包产物里的 package.json），界面只负责显示。 */
+async function refreshAppInfo() {
+  const info = unwrapMaybe(await api.appInfo(), '读取客户端版本', true);
+  if (info && info.version) {
+    state.update.current = info.version;
+    state.update.platform = info.platform || state.update.platform;
+    state.update.dir = info.updatesDir || '';
+  }
+  renderUpdateState();
+}
+
+/**
+ * 检查更新。
+ *
+ * `auto = true` 用于启动时 / 定时轮询：安静失败（服务器不可达不该每次启动都弹错误），
+ * 并且同一个版本「稍后提醒」过就不再弹窗，只在帮助页里留一行状态。
+ */
+async function checkUpdate({ auto = false } = {}) {
+  if (state.update.checking || state.update.downloading) return;
+  state.update.checking = true;
+  state.update.error = '';
+  renderUpdateState();
+  let result = null;
+  try {
+    result = unwrapMaybe(await api.checkUpdate(effectiveTarget()), '检查更新', auto);
+  } finally {
+    state.update.checking = false;
+  }
+  if (!result) {
+    renderUpdateState();
+    return;
+  }
+  state.update.current = result.currentVersion || state.update.current;
+  state.update.platform = result.platform || state.update.platform;
+  state.update.latest = result.updateAvailable ? result.latest : null;
+  state.update.checked = true;
+  state.update.checkedAt = Date.now();
+  // 只有「要处理的版本变了」才丢掉已下载的安装包：6 小时一次的轮询不该把
+  // 用户刚下好、还没装的包清掉。
+  const latestId = state.update.latest ? state.update.latest.releaseId : '';
+  if (state.update.downloadedId !== latestId) {
+    state.update.downloadedPath = '';
+    state.update.downloadedId = '';
+  }
+  state.update.progress = state.update.downloadedPath ? state.update.progress : 0;
+  state.update.total = state.update.downloadedPath
+    ? state.update.total
+    : state.update.latest
+      ? state.update.latest.sizeBytes || 0
+      : 0;
+  renderUpdateState();
+  const latest = state.update.latest;
+  if (latest && (!auto || state.update.dismissed !== latest.version)) showUpdateModal();
+}
+
+async function downloadUpdatePackage() {
+  const latest = state.update.latest;
+  if (!latest || state.update.downloading) return;
+  state.update.downloading = true;
+  state.update.error = '';
+  state.update.progress = 0;
+  state.update.total = latest.sizeBytes || 0;
+  renderUpdateState();
+  try {
+    const result = unwrap(
+      await api.downloadUpdate(latest, effectiveTarget()),
+      '下载安装包',
+    );
+    state.update.downloadedPath = result.path;
+    state.update.downloadedId = latest.releaseId;
+    state.update.progress = result.bytes;
+    state.update.total = result.bytes;
+    banner('安装包已下载并通过校验，点「打开安装包」开始安装');
+  } catch (err) {
+    state.update.error = err && err.message ? err.message : '下载失败';
+  } finally {
+    state.update.downloading = false;
+    renderUpdateState();
+  }
+}
+
+async function openUpdatePackage() {
+  const file = state.update.downloadedPath;
+  if (!file) return;
+  unwrap(await api.openUpdateFile(file), '打开安装包');
+  banner('已交给系统安装程序；装好之后重新打开客户端即可');
+}
+
+function showUpdateModal() {
+  const latest = state.update.latest;
+  if (!latest) return;
+  el('update-modal-versions').textContent =
+    `当前 v${state.update.current || '—'} → 最新 v${latest.version}（${latest.platform}，` +
+    `${humanBytes(latest.sizeBytes)}）`;
+  el('update-modal-notes').textContent = latest.notes || '（这个版本没有填写发布说明）';
+  el('update-modal').classList.remove('hidden');
+  renderUpdateState();
+}
+
+function hideUpdateModal() {
+  el('update-modal').classList.add('hidden');
+}
+
+function paintUpdateProgress(prefix) {
+  const total = state.update.total || 0;
+  const got = state.update.progress || 0;
+  const percent = total > 0 ? Math.min(100, Math.round((got / total) * 100)) : 0;
+  const bar = el(`${prefix}-update-bar`);
+  const fill = el(`${prefix}-update-fill`);
+  if (bar) bar.classList.toggle('hidden', !state.update.downloading && percent === 0);
+  if (fill) fill.style.width = `${percent}%`;
+  return percent;
+}
+
+/** 帮助页与弹窗共用同一份状态：两个地方永远说同一件事。 */
+function renderUpdateState() {
+  const latest = state.update.latest;
+  const now = el('help-version-now');
+  if (now) {
+    now.textContent = state.update.current
+      ? `v${state.update.current}（${state.update.platform || '未知平台'}）`
+      : '—';
+  }
+
+  let status = '尚未检查。';
+  if (state.update.error) status = state.update.error;
+  else if (state.update.checking) status = '正在检查…';
+  else if (state.update.downloading) {
+    const total = state.update.total || 0;
+    const percent = total > 0 ? Math.round((state.update.progress / total) * 100) : 0;
+    status = `正在下载… ${percent}%（${humanBytes(state.update.progress)} / ${humanBytes(total)}）`;
+  } else if (state.update.downloadedPath) {
+    status = '安装包已下载并通过校验，点「打开安装包」开始安装。';
+  } else if (latest) {
+    status = `发现新版本 v${latest.version}（当前 v${state.update.current || '—'}）。`;
+  } else if (state.update.checked) {
+    status = '已是最新版本。';
+  }
+  const statusNode = el('help-update-status');
+  if (statusNode) statusNode.textContent = status;
+  const modalStatus = el('update-modal-status');
+  if (modalStatus) modalStatus.textContent = status;
+
+  paintUpdateProgress('help');
+  paintUpdateProgress('modal');
+
+  const searchable = Boolean(latest) && !state.update.downloadedPath;
+  for (const id of ['help-download-update', 'update-modal-download']) {
+    const node = el(id);
+    if (!node) continue;
+    node.classList.toggle('hidden', !searchable);
+    node.disabled = state.update.downloading;
+    node.textContent = state.update.downloading ? '下载中…' : '下载并安装';
+  }
+  for (const id of ['help-open-update', 'update-modal-open']) {
+    const node = el(id);
+    if (!node) continue;
+    node.classList.toggle('hidden', !state.update.downloadedPath);
+  }
+  const check = el('help-check-update');
+  if (check) {
+    check.disabled = state.update.checking || state.update.downloading;
+    check.textContent = state.update.checking ? '检查中…' : '检查更新';
+  }
 }
 
 // ---------------- 工作副本自动刷新 ----------------
@@ -2363,6 +2594,13 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) autoScan();
 });
 window.setInterval(autoScan, AUTO_SCAN_INTERVAL_MS);
+
+/**
+ * 版本检查的轮询间隔。客户端常常一开就是一整天，只查启动那一次的话，
+ * 管理员当天下午推的版本要等到第二天才被看见。
+ */
+const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+window.setInterval(() => void checkUpdate({ auto: true }), UPDATE_CHECK_INTERVAL_MS);
 
 // ---------------- 绑定 ----------------
 
@@ -2495,6 +2733,49 @@ el('cancel-pick').addEventListener('click', () => clearPick());
 // 浮层提示点一下就关，不必等它自己退场。
 el('banner').addEventListener('click', clearBanner);
 
+// 帮助与版本更新：菜单（帮助 → 使用帮助 / 检查更新）与界面按钮走同一套函数。
+el('nav-help').addEventListener('click', openHelp);
+el('back-from-help').addEventListener('click', closeHelp);
+el('help-check-update').addEventListener('click', () => void checkUpdate({ auto: false }));
+el('help-download-update').addEventListener('click', () =>
+  void guard('下载安装包', downloadUpdatePackage),
+);
+el('help-open-update').addEventListener('click', () =>
+  void guard('打开安装包', openUpdatePackage),
+);
+el('update-modal-download').addEventListener('click', () =>
+  void guard('下载安装包', downloadUpdatePackage),
+);
+el('update-modal-open').addEventListener('click', () =>
+  void guard('打开安装包', openUpdatePackage),
+);
+el('update-modal-later').addEventListener('click', () => {
+  // 只压住这一次：同一个版本不再自动弹，帮助页里仍然能看到并手动处理。
+  state.update.dismissed = state.update.latest ? state.update.latest.version : '';
+  hideUpdateModal();
+});
+
+// 主进程菜单投递过来的动作。未登录时「使用帮助」没有界面可进，退回登录页提示。
+api.onMenuCommand((command) => {
+  if (command === 'help') {
+    if (state.user) openHelp();
+    else authMessage('登录后可以在客户端内查看完整使用说明。');
+    return;
+  }
+  if (command === 'update') {
+    if (state.user) openHelp();
+    void checkUpdate({ auto: false });
+  }
+});
+
+// 下载进度由主进程逐块推送：只改进度条与文案，不重建整块界面。
+api.onUpdateProgress((progress) => {
+  if (!state.update.downloading) return;
+  state.update.progress = Number(progress.received || 0);
+  if (progress.total) state.update.total = Number(progress.total);
+  renderUpdateState();
+});
+
 /**
  * 启动时：把上次的连接信息填进登录页，并尝试用加密保存的凭证恢复 30 天会话。
  * 恢复成功直接进主界面；失败（到期、被撤销、钥匙串重置）静默回到登录页，
@@ -2522,6 +2803,8 @@ async function bootstrap() {
   showLogin(
     saved?.hasToken ? '上次的登录已过期或失效，请重新登录。' : '',
   );
+  // 还没登录也要能知道有新版本：更新检查免认证，用已配置的地址问一次。
+  void checkUpdate({ auto: true });
 }
 
 void bootstrap();

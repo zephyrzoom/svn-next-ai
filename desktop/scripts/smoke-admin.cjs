@@ -126,6 +126,9 @@ async function main() {
     // 回收站：注销的仓库要能从管理端恢复或立即彻底删除。
     check(html.includes('回收站') && html.includes('deleted-table'), '仓库页应有回收站');
     check(js.includes('loadDeletedRepos'), '回收站应有独立加载逻辑');
+    // 客户端版本分发：上传入口、列表与推送状态。
+    check(html.includes('view-clients') && html.includes('upload-release-form'), '应有客户端版本页与上传表单');
+    check(js.includes('loadClients') && js.includes('/client-releases'), '客户端版本页应有独立加载逻辑');
     let res = await api(base, '/api/overview');
     check(res.status === 401, `未登录应返回 401，实际 ${res.status}`);
     res = await api(base, '/api/login', { method: 'POST', body: { username: 'alice', password: 'wrong' } });
@@ -232,7 +235,62 @@ async function main() {
     res = await api(base, '/api/session', { token: 'bogus-token' });
     check(res.status === 401, '无效 token 应被拒');
 
-    process.stdout.write('\n✓ Web 管理端冒烟通过（页面 / 鉴权 / 审批 / 仓库 / 用户 / 配额 / 治理）\n');
+    step('客户端版本分发');
+    res = await api(base, '/api/client-releases', { token });
+    check(res.status === 200 && res.data.ok && res.data.data.items.length === 0, '初始应没有客户端版本');
+    check(res.data.data.latest.darwin === null, '初始 darwin 不应有推送版本');
+
+    // multipart 上传：Node 18+ 的原生 FormData / Blob，不打额外依赖。
+    const payload = Buffer.from(Array.from({ length: 200_000 }, (_, i) => i % 251));
+    const form = new FormData();
+    form.append('platform', 'darwin');
+    form.append('version', '0.2.0');
+    form.append('notes', '冒烟版本');
+    form.append('file', new Blob([payload]), 'svn-next-0.2.0.dmg');
+    res = await fetch(`${base}/api/client-releases`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: form,
+    });
+    let uploaded = await res.json();
+    check(res.status === 200 && uploaded.ok, `上传客户端版本失败：${JSON.stringify(uploaded)}`);
+    check(uploaded.data.release.version === '0.2.0', '上传后版本号不对');
+    check(uploaded.data.release.size_bytes === payload.length, '大小应与上传文件一致');
+    check(/^[0-9a-f]{64}$/.test(uploaded.data.release.content_hash), '应返回 blake3 哈希');
+
+    // 同平台同版本不允许重复上传。
+    const dup = new FormData();
+    dup.append('platform', 'darwin');
+    dup.append('version', '0.2.0');
+    dup.append('file', new Blob([payload]), 'again.dmg');
+    res = await fetch(`${base}/api/client-releases`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: dup,
+    });
+    check(res.status === 400, `重复版本应被拒，实际 ${res.status}`);
+
+    res = await api(base, '/api/client-releases', { token });
+    const releaseId = res.data.data.items[0].release_id;
+    check(res.data.data.latest.darwin.release_id === releaseId, '最新版本应指向刚上传的那份');
+
+    res = await api(base, `/api/client-releases/${encodeURIComponent(releaseId)}/withdraw`, {
+      method: 'POST', token, body: { withdrawn: true },
+    });
+    check(res.status === 200 && res.data.ok, '撤回失败');
+    res = await api(base, '/api/client-releases', { token });
+    check(res.data.data.latest.darwin === null, '撤回后不应再有推送版本');
+
+    res = await api(base, `/api/client-releases/${encodeURIComponent(releaseId)}`, {
+      method: 'DELETE', token,
+    });
+    check(res.status === 200 && res.data.ok, '删除客户端版本失败');
+    res = await api(base, '/api/client-releases', { token });
+    check(res.data.data.items.length === 0, '删除后列表应为空');
+    res = await api(base, '/api/client-releases');
+    check(res.status === 401, '未登录不应能管理客户端版本');
+
+    process.stdout.write('\n✓ Web 管理端冒烟通过（页面 / 鉴权 / 审批 / 仓库 / 用户 / 配额 / 客户端版本 / 治理）\n');
   } finally {
     server.kill();
     fs.rmSync(WORK, { recursive: true, force: true });

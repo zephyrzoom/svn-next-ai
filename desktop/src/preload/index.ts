@@ -185,6 +185,41 @@ export interface RepoUsageDto {
   last: number;
 }
 
+/** 服务端推送的一份客户端安装包（内容不走 URL，走 gRPC 流式下载）。 */
+export interface ClientReleaseDto {
+  releaseId: string;
+  platform: string;
+  version: string;
+  fileName: string;
+  sizeBytes: number;
+  contentHash: string;
+  notes: string;
+  releasedAt: number;
+}
+
+export interface UpdateCheckDto {
+  currentVersion: string;
+  platform: string;
+  updateAvailable: boolean;
+  latest: ClientReleaseDto | null;
+}
+
+export interface AppInfoDto {
+  version: string;
+  platform: string;
+  /** 安装包落盘目录（仅用于在界面上说明「下载到哪了」）。 */
+  updatesDir: string;
+}
+
+/** 菜单里点「使用帮助 / 检查更新」时投递给渲染层的命令。 */
+export type MenuCommandDto = 'help' | 'update';
+
+export interface UpdateProgressDto {
+  releaseId: string;
+  received: number;
+  total: number;
+}
+
 export interface VcsApi {
   // —— 连接与仓库使用 ——
   /** 桌面端固定 30 天免登录，主进程统一按长期会话签发，无需传 rememberMe。 */
@@ -291,6 +326,18 @@ export interface VcsApi {
   /** 历史里删掉、HEAD 里已经没有的路径。 */
   deletedPaths(repoId: string): Promise<Envelope<string[]>>;
 
+  // —— 应用信息与客户端更新 ——
+  appInfo(): Promise<Envelope<AppInfoDto>>;
+  /** 检查服务端有没有比自己新的版本（免认证，登录页也能查）。 */
+  checkUpdate(target?: string): Promise<Envelope<UpdateCheckDto>>;
+  /** 下载安装包并按哈希校验；进度通过 onUpdateProgress 推送。 */
+  downloadUpdate(release: ClientReleaseDto, target?: string): Promise<Envelope<{ path: string; bytes: number }>>;
+  /** 用系统默认方式打开已下载的安装包（只允许 updates 目录里的文件）。 */
+  openUpdateFile(file: string): Promise<Envelope<{ path: string }>>;
+  /** 应用菜单里的「使用帮助 / 检查更新」；返回取消订阅函数。 */
+  onMenuCommand(callback: (command: MenuCommandDto) => void): () => void;
+  onUpdateProgress(callback: (progress: UpdateProgressDto) => void): () => void;
+
   // —— 预留占位通道（桌面端不调用，实现仍为 notWired） ——
   getHead(repoId: string): Promise<Envelope<unknown>>;
   getRegistration(requestId: string): Promise<Envelope<unknown>>;
@@ -345,6 +392,22 @@ const api: VcsApi = {
   getQuota: (repoId) => ipcRenderer.invoke('vcs:getQuota', repoId),
   purge: (repoId, paths, reason) => ipcRenderer.invoke('vcs:purge', repoId, paths, reason),
   deletedPaths: (repoId) => ipcRenderer.invoke('vcs:deletedPaths', repoId),
+
+  appInfo: () => ipcRenderer.invoke('vcs:appInfo'),
+  checkUpdate: (target) => ipcRenderer.invoke('vcs:checkUpdate', target),
+  downloadUpdate: (release, target) =>
+    ipcRenderer.invoke('vcs:downloadUpdate', release, target),
+  openUpdateFile: (file) => ipcRenderer.invoke('vcs:openUpdateFile', file),
+  onMenuCommand: (callback) => {
+    const listener = (_event: unknown, command: MenuCommandDto) => callback(command);
+    ipcRenderer.on('app:menu', listener);
+    return () => ipcRenderer.removeListener('app:menu', listener);
+  },
+  onUpdateProgress: (callback) => {
+    const listener = (_event: unknown, progress: UpdateProgressDto) => callback(progress);
+    ipcRenderer.on('app:updateProgress', listener);
+    return () => ipcRenderer.removeListener('app:updateProgress', listener);
+  },
 
   getHead: (repoId) => ipcRenderer.invoke('vcs:getHead', repoId),
   getRegistration: (requestId) => ipcRenderer.invoke('vcs:getRegistration', requestId),

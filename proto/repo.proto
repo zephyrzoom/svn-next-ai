@@ -1161,7 +1161,56 @@ message SetRepoQuotaResponse {
   QuotaEffective effective = 2;
 }
 
+// ---------------- 客户端版本分发 ----------------
+//
+// 管理端上传安装包，客户端启动后用自己的版本号问一次「有没有更新的」。
+// 推送模型刻意保持最简：**同一平台里版本号最高的那一份就是当前推送版本**，
+// 撤回（withdrawn）后自动回落到次高的版本，不需要再维护「哪个是 latest」的开关。
+//
+// 这两个 RPC 免认证：更新检查发生在登录之前（登录页也可能提示升级），
+// 安装包本身是分发给全体使用者的产物，不含任何仓库数据。
+
+message ClientReleaseInfo {
+  string release_id = 1;
+  string platform = 2;       // darwin / windows / linux
+  string version = 3;        // 语义化版本，例如 0.2.0
+  string file_name = 4;      // 安装包原始文件名（下载端按它落盘）
+  uint64 size_bytes = 5;
+  string content_hash = 6;   // blake3 十六进制，下载完必须校验
+  string notes = 7;          // 发布说明（Markdown 纯文本）
+  int64 released_at = 8;
+}
+
+message CheckClientUpdateRequest {
+  string platform = 1;
+  string current_version = 2;  // 客户端自己的版本；空串表示「只想知道最新版本」
+}
+
+message CheckClientUpdateResponse {
+  Status status = 1;
+  bool update_available = 2;
+  ClientReleaseInfo latest = 3;
+}
+
+message DownloadClientReleaseRequest {
+  string release_id = 1;
+}
+
+// 分块下发安装包：单条消息不超过 1 MiB，安装包多大都不受消息上限约束。
+message ClientReleaseChunk {
+  uint32 index = 1;     // 从 0 连续递增
+  bytes data = 2;
+  bool last = 3;
+  uint64 total_bytes = 4;
+  string content_hash = 5;
+}
+
 // ---------------- 服务 ----------------
+
+service ClientUpdateService {
+  rpc CheckClientUpdate(CheckClientUpdateRequest) returns (CheckClientUpdateResponse);
+  rpc DownloadClientRelease(DownloadClientReleaseRequest) returns (stream ClientReleaseChunk);
+}
 
 service RepoService {
   rpc GetHead(GetHeadRequest) returns (GetHeadResponse);

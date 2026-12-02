@@ -269,6 +269,24 @@ export interface RevisionInfo {
   changeCount: number;
 }
 
+/**
+ * 服务端推送的一份客户端安装包。
+ *
+ * 没有「下载地址」字段：内容走 `DownloadClientRelease` 流式下发，
+ * 客户端只需要 releaseId + 哈希 + 大小，不必再知道管理端的 HTTP 地址
+ * （那个地址客户端本来就看不到，也不该假设它可达）。
+ */
+export interface ClientReleaseDto {
+  releaseId: string;
+  platform: string;
+  version: string;
+  fileName: string;
+  sizeBytes: number;
+  contentHash: string;
+  notes: string;
+  releasedAt: number;
+}
+
 const CHANGE_KIND_NUMBER: Record<ChangeKind, number> = {
   ADD: 1,
   MODIFY: 2,
@@ -550,6 +568,7 @@ export class VcsClient {
   private readonly auth: Record<string, Unary>;
   private readonly repo: Record<string, Unary>;
   private readonly admin: Record<string, Unary>;
+  private readonly releases: Record<string, Unary>;
   private raw: grpc.Client[] = [];
   private token?: string;
   private expiresAt = 0;
@@ -573,10 +592,14 @@ export class VcsClient {
     const auth = new v1.AuthService(target, credentials, options);
     const repo = new v1.RepoService(target, credentials, options);
     const admin = new v1.RepoAdminService(target, credentials, options);
-    this.raw = [auth, repo, admin];
+    // 版本分发独立成一个 service：它免认证（登录前也要能检查更新），
+    // 与需要 token 的三个 service 分开建连接，语义更清楚。
+    const releases = new v1.ClientUpdateService(target, credentials, options);
+    this.raw = [auth, repo, admin, releases];
     this.auth = auth as Record<string, Unary>;
     this.repo = repo as Record<string, Unary>;
     this.admin = admin as Record<string, Unary>;
+    this.releases = releases as Record<string, Unary>;
   }
 
   close(): void {
@@ -639,6 +662,106 @@ export class VcsClient {
   logout(): void {
     this.token = undefined;
     this.expiresAt = 0;
+  }
+
+  /**
+   * 检查客户端有没有新版本。
+   *
+   * 免认证：没有 token 也能调，所以登录页 / 恢复会话之前都能检查。
+   * `currentVersion` 由调用方给出（`app.getVersion()`），版本比较在服务端做——
+   * 规则只有一处，客户端不重复实现一套「谁更新」的判定。
+   */
+  async checkClientUpdate(
+    platform: string,
+    currentVersion: string,
+  ): Promise<{ updateAvailable: boolean; latest: ClientReleaseDto | null }> {
+    const resp = await this.invoke<any>(this.releases, 'checkClientUpdate', {
+      platform,
+      currentVersion,
+    });
+    assertOk(resp.status);
+    const row = resp.latest;
+    return {
+      updateAvailable: Boolean(resp.updateAvailable),
+      latest: row
+        ? {
+            releaseId: String(row.releaseId ?? ''),
+            platform: String(row.platform ?? ''),
+            version: String(row.version ?? ''),
+            fileName: String(row.fileName ?? ''),
+            sizeBytes: Number(row.sizeBytes ?? 0),
+            contentHash: String(row.contentHash ?? ''),
+            notes: String(row.notes ?? ''),
+            releasedAt: Number(row.releasedAt ?? 0),
+          }
+        : null,
+    };
+  }
+
+  /**
+   * 下载安装包，边收边写盘，返回写入的字节数。
+   *
+   * 与服务端 `ObjectStream` 对称：内存里只压着当前这一片（1 MiB），安装包多大
+   * 都不会整份进内存。分块序号必须连续，否则立刻中断流——宁可重下，
+   * 也不要把拼错的包交给安装程序。
+   */
+  downloadClientRelease(
+    releaseId: string,
+    destPath: string,
+    onProgress?: (received: number, total: number) => void,
+  ): Promise<number> {
+    return new Promise<number>((resolve, reject) => {
+      const call = (this.releases as any).downloadClientRelease(
+        { releaseId },
+        this.metadata(),
+      );
+      const fd = fs.openSync(destPath, 'w');
+      let received = 0;
+      let total = 0;
+      let nextIndex = 0;
+      let failure: Error | null = null;
+      let closed = false;
+      const closeFd = () => {
+        if (closed) return;
+        closed = true;
+        fs.closeSync(fd);
+      };
+
+      call.on('data', (chunk: any) => {
+        if (failure) return;
+        try {
+          if (Number(chunk.index ?? 0) !== nextIndex) {
+            throw new VcsError(
+              ErrorCode.INVALID_ARGUMENT,
+              `安装包分块序号不连续：期望第 ${nextIndex} 块，收到第 ${chunk.index} 块`,
+            );
+          }
+          nextIndex += 1;
+          total = Number(chunk.totalBytes ?? total);
+          const data = Buffer.from(chunk.data ?? []);
+          fs.writeSync(fd, data);
+          received += data.length;
+          onProgress?.(received, total);
+          if (chunk.last) closeFd();
+        } catch (err) {
+          failure = err as Error;
+          closeFd();
+          call.cancel();
+        }
+      });
+      call.on('error', (err: grpc.ServiceError) => {
+        closeFd();
+        reject(failure ?? toVcsError(err));
+      });
+      call.on('end', () => {
+        closeFd();
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        resolve(received);
+      });
+    });
   }
 
   /** 当前凭证（仅主进程内部用于加密持久化，绝不发给渲染进程）。 */

@@ -83,6 +83,8 @@
           <div class="nav-title">仓库</div>
           <ul id="repo-nav" class="repo-nav"></ul>
           <button id="nav-new-repo" class="nav-add" type="button">＋ 申请新建仓库</button>
+          <!-- 左下角：帮助入口与身份区。帮助页是客户端里唯一的「说明书」，菜单里也有同一个入口 -->
+          <button id="nav-help" class="nav-help" type="button">帮助 · 版本说明</button>
           <!-- 左下角身份区：只留姓名与退出登录，不展示角色、会话到期等细节 -->
           <div class="nav-user">
             <span id="who" class="who"></span>
@@ -408,7 +410,265 @@
               <p class="hint">建库申请不用填容量：通过即为 10 GiB，审批人只决定同意或拒绝。</p>
             </div>
           </section>
+
+          <!-- 帮助：客户端里唯一的说明书。菜单「帮助 → 使用帮助」与左下角入口都跳到这里 -->
+          <section class="view hidden" id="view-help" data-view="help">
+            <div class="view-head">
+              <h1>使用帮助</h1>
+              <button id="back-from-help" class="ghost" type="button">返回</button>
+            </div>
+            <p class="view-sub">
+              svn-next 桌面端只做一件事：把仓库内容检出到本地，改完提交回去。下面的说明按界面上的使用顺序排列，
+              先看「检出」「提交」「更新」三节就够日常使用。
+            </p>
+
+            <div class="help-layout">
+              <nav class="help-toc" aria-label="帮助目录">
+                <a href="#help-login">1. 登录与账号</a>
+                <a href="#help-repos">2. 仓库列表</a>
+                <a href="#help-checkout">3. 检出到本地</a>
+                <a href="#help-sparse">4. 稀疏检出</a>
+                <a href="#help-changes">5. 变更、差异与冲突</a>
+                <a href="#help-commit">6. 提交</a>
+                <a href="#help-update">7. 更新与还原</a>
+                <a href="#help-history">8. 提交历史</a>
+                <a href="#help-quota">9. 容量与扩容</a>
+                <a href="#help-cleanup">10. 清理空间</a>
+                <a href="#help-members">11. 成员管理</a>
+                <a href="#help-delete">12. 注销仓库</a>
+                <a href="#help-version">13. 版本与更新</a>
+                <a href="#help-faq">14. 常见问题</a>
+              </nav>
+
+              <article class="help-body">
+                <section id="help-login" class="card narrow">
+                  <h2>1. 登录与账号</h2>
+                  <ul>
+                    <li>
+                      账号分 <b>本地账号</b> 与 <b>LDAP 账号</b> 两类，用登录卡片上的 tab 切换。
+                      LDAP 账号由目录服务统一管理，客户端不提供注册入口。
+                    </li>
+                    <li>没有账号时点「申请注册」：<b>注册时就设密码</b>，管理员审批通过后立即可用。</li>
+                    <li>
+                      登录成功后会记住 30 天，下次启动直接进主界面；点「退出登录」会清掉本机凭证。
+                      换电脑或怀疑凭证泄露时，请退出登录。
+                    </li>
+                    <li>
+                      服务器地址不在界面上展示。需要切换时点登录页右上角的齿轮，
+                      填 <code>host:port</code>（不带 <code>http://</code>）；换地址会作废旧凭证。
+                    </li>
+                  </ul>
+                </section>
+
+                <section id="help-repos" class="card narrow">
+                  <h2>2. 仓库列表</h2>
+                  <ul>
+                    <li>左侧是整个客户端唯一的入口：选中哪个仓库，右侧工作区就属于哪个仓库。</li>
+                    <li>
+                      列表按 <b>常用程度</b> 排序：切进仓库、检出到本地都算一次使用，常用的浮到最上面；
+                      从没用过的仓库保持服务端顺序，不会自己乱跳。
+                    </li>
+                    <li>「＋ 申请新建仓库」提交后等管理员审批，通过时会自动出现在列表里，容量 10 GiB。</li>
+                    <li>别人新加了你做成员时，点「刷新」就能看到新仓库。</li>
+                  </ul>
+                </section>
+
+                <section id="help-checkout" class="card narrow">
+                  <h2>3. 检出到本地</h2>
+                  <ul>
+                    <li>
+                      第一次使用先「检出」：选一个本地空目录，服务器会把该仓库当前版本铺到本地。
+                      检出后上下文条会一直显示本地目录与版本号。
+                    </li>
+                    <li>
+                      <b>一个仓库可以检出多份</b>：再点上下文条上的「检出」可以铺到另一个目录，
+                      比如一份改主线、一份跑构建。多于一份时上下文条出现下拉，用来切换「当前操作哪一份」。
+                    </li>
+                    <li>
+                      「选择…」用于 <b>接进已有副本</b>：从别处拷来的工作副本、或者重装系统后留在原地的目录，
+                      选它即可直接接上，不会重新铺盘。同一个目录只属于一个仓库。
+                    </li>
+                    <li>
+                      检出卡片里的目录清单可以「切换」或「移出列表」；移出只是不再显示，
+                      <b>不会删除本地文件</b>。目录被手动删掉时，刷新后会自动从列表里摘掉。
+                    </li>
+                  </ul>
+                </section>
+
+                <section id="help-sparse" class="card narrow">
+                  <h2>4. 稀疏检出</h2>
+                  <ul>
+                    <li>
+                      仓库很大而只用其中几个目录时，用「稀疏检出」只拉需要的部分：
+                      检出前勾目录，或检出后在同一个卡片里调整规则。
+                    </li>
+                    <li>不勾任何目录 = 检出整个仓库；勾选后只检出这些目录及其子目录。</li>
+                    <li>
+                      规则保存在这份工作副本里，之后随时可以增删；补拉只下载新增的目录，
+                      <b>不会重铺整盘</b>。移除目录时，若里面有本地改动会整笔拒绝，先提交或还原再移除。
+                    </li>
+                  </ul>
+                </section>
+
+                <section id="help-changes" class="card narrow">
+                  <h2>5. 变更、差异与冲突</h2>
+                  <ul>
+                    <li>
+                      工作副本 tab 会自动扫描：改完文件切回窗口、切回本 tab，或停留时每 8 秒都会刷新一次，
+                      不需要点「重新扫描」。
+                    </li>
+                    <li>
+                      「变更」列出新增 / 修改 / 删除的文件。点某一条会在下方展开「差异」，
+                      再点「收起」回到列表；差异卡片默认收着，不占版面。
+                    </li>
+                    <li>
+                      更新时如果同一文件两端都改了，会进入 <b>冲突</b>：三栏分别显示基线、我的、服务端，
+                      在下面写好合并结果后「保存合并结果」；也可以一键「保留我的」「采用服务端」或「删除文件」。
+                      有冲突时提交会被拦下。
+                    </li>
+                  </ul>
+                </section>
+
+                <section id="help-commit" class="card narrow">
+                  <h2>6. 提交</h2>
+                  <ul>
+                    <li>在「提交信息」里写一句改了什么，点「提交」。留空会按本次变更自动生成一句。</li>
+                    <li>
+                      提交是 <b>整份工作副本</b> 的变更一起提交，不能只挑几个文件；
+                      不想提交的文件请先还原。
+                    </li>
+                    <li>
+                      服务端按「提交时是否基于最新版本」严格校验：别人先提交了，你会收到 out-of-date，
+                      先「更新」再提交即可（客户端不会自动合并你的文件）。
+                    </li>
+                    <li>提交成功后会显示新版本号，本地基线同步前进。</li>
+                  </ul>
+                </section>
+
+                <section id="help-update" class="card narrow">
+                  <h2>7. 更新与还原</h2>
+                  <ul>
+                    <li>「更新」把服务器上的新版本拉到本地：只下载变化的内容，本地未提交的改动会保留。</li>
+                    <li>更新不会覆盖你的本地修改；同一文件两端都改时才产生冲突，见上一节。</li>
+                    <li>
+                      「全部还原」丢弃本地改动，把文件恢复到基线内容；<b>未纳入版本控制的文件不会被删除</b>。
+                      还原不可撤销，操作前请确认。
+                    </li>
+                    <li>更新、提交、检出、还原、改稀疏规则同一时刻只允许一个，按钮会变成「更新中…」。</li>
+                  </ul>
+                </section>
+
+                <section id="help-history" class="card narrow">
+                  <h2>8. 提交历史</h2>
+                  <ul>
+                    <li>「提交历史」按版本倒序列出提交人、时间、版本号与变更条数。</li>
+                    <li>历史是只读的：客户端不提供回滚到旧版本，也没有分支与标签，一条线性主干往前走。</li>
+                    <li>需要看某个旧版本的内容，可以在检出时指定版本（高级用法，日常不必关心）。</li>
+                  </ul>
+                </section>
+
+                <section id="help-quota" class="card narrow">
+                  <h2>9. 容量与扩容</h2>
+                  <ul>
+                    <li>「设置」页顶部显示本仓库的已用空间与配额上限，超出配额时提交会被拒绝。</li>
+                    <li>
+                      容量不够时，<b>只有仓库拥有者</b>能点「申请扩容 +10 GiB」；管理员会结合服务器磁盘余量审批，
+                      通过后立即生效。
+                    </li>
+                    <li>用量按仓库计量：历史版本仍被引用的内容也算在里面，所以删文件不一定立刻降容量。</li>
+                  </ul>
+                </section>
+
+                <section id="help-cleanup" class="card narrow">
+                  <h2>10. 清理空间</h2>
+                  <ul>
+                    <li>
+                      「清理空间」用来把不再需要的目录 / 文件 <b>从服务器彻底删除</b>（连同历史内容），
+                      空间当场回收。没有自动清理，一切由你主动发起。
+                    </li>
+                    <li>勾选后点「彻底删除」并确认：不可撤销，也没有回收站。</li>
+                    <li>本地工作副本里的文件不会被删掉；下次「更新」时按服务端删除处理。</li>
+                    <li>列表里带删除线的路径表示「历史里有、当前版本已删」，清理它们才能真正释放历史占用。</li>
+                    <li>只有读写及以上权限的成员能执行；内容被别的仓库引用时会提示还被谁用着。</li>
+                  </ul>
+                </section>
+
+                <section id="help-members" class="card narrow">
+                  <h2>11. 成员管理</h2>
+                  <ul>
+                    <li>「成员」页只对 <b>仓库拥有者</b> 出现。</li>
+                    <li>搜索用户名或姓名 → 选中人 → 选权限（读写 / 只读）→ 添加，立即生效。</li>
+                    <li>拥有者唯一且受保护，不能被移除或降级；成员变更会写入服务端审计日志。</li>
+                    <li>只有成员才能检出、提交与更新这个仓库。</li>
+                  </ul>
+                </section>
+
+                <section id="help-delete" class="card narrow">
+                  <h2>12. 注销仓库</h2>
+                  <ul>
+                    <li>设置页最下面是「危险操作」：注销后仓库立即不可用并进入服务端回收站。</li>
+                    <li>保留期内（默认 30 天）管理员可以原样恢复；到期会连同内容一起彻底删除。</li>
+                    <li>本地工作副本不会被删除，但恢复前无法提交。</li>
+                  </ul>
+                </section>
+
+                <section id="help-version" class="card narrow">
+                  <h2>13. 版本与更新</h2>
+                  <p class="hint">
+                    管理员在服务端 Web 管理端上传新版本后，所有低于该版本的客户端都会在下次启动时收到提示。
+                    也可以随时点菜单「帮助 → 检查更新」或下面的按钮手动检查。
+                  </p>
+                  <div class="help-version-row">
+                    <span>当前版本 <b id="help-version-now">—</b></span>
+                    <button id="help-check-update" class="ghost" type="button">检查更新</button>
+                  </div>
+                  <p id="help-update-status" class="hint">尚未检查。</p>
+                  <div class="quota-bar update-bar hidden" id="help-update-bar"><i id="help-update-fill"></i></div>
+                  <div class="row">
+                    <button id="help-download-update" class="primary hidden" type="button">下载并安装</button>
+                    <button id="help-open-update" class="ghost hidden" type="button">打开安装包</button>
+                  </div>
+                  <p class="hint">
+                    安装包下载到本机的应用数据目录，下载完成后由系统安装程序接手；
+                    装好新版本后重新打开客户端即可。
+                  </p>
+                </section>
+
+                <section id="help-faq" class="card narrow">
+                  <h2>14. 常见问题</h2>
+                  <dl class="faq">
+                    <dt>为什么提交按钮是灰的？</dt>
+                    <dd>没有变更、有未解决的冲突、当前在只读权限，或另一个动盘操作还没结束。</dd>
+                    <dt>更新提示 out-of-date 怎么办？</dt>
+                    <dd>别人已经提交了更新的版本：先点「更新」，处理冲突（如果有），再提交。</dd>
+                    <dt>本地目录显示「未检出到本地」？</dt>
+                    <dd>目录被删了或换机器了。点「检出」重新铺，或用「选择…」接进已有副本。</dd>
+                    <dt>管理员审批、用户管理、配额配置在哪？</dt>
+                    <dd>在服务端内置的 Web 管理端（浏览器打开管理端地址，用管理员账号登录），桌面端只做仓库使用。</dd>
+                    <dt>换了服务器地址后要重新登录吗？</dt>
+                    <dd>要。旧地址的凭证在换地址时即作废，这是有意为之。</dd>
+                  </dl>
+                </section>
+              </article>
+            </div>
+          </section>
         </main>
+      </div>
+    </div>
+
+    <!-- 更新提醒：启动时检查到新版本弹一次，「稍后提醒」只对当前版本生效 -->
+    <div id="update-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="update-modal-title">
+      <div class="modal-card">
+        <h2 id="update-modal-title">发现新版本</h2>
+        <p id="update-modal-versions" class="muted"></p>
+        <pre id="update-modal-notes" class="update-notes"></pre>
+        <div class="quota-bar update-bar hidden" id="modal-update-bar"><i id="modal-update-fill"></i></div>
+        <p id="update-modal-status" class="hint"></p>
+        <div class="row">
+          <button id="update-modal-download" class="primary" type="button">下载并安装</button>
+          <button id="update-modal-open" class="ghost hidden" type="button">打开安装包</button>
+          <button id="update-modal-later" class="ghost" type="button">稍后提醒</button>
+        </div>
       </div>
     </div>
 

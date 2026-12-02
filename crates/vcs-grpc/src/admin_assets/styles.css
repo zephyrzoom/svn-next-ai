@@ -181,6 +181,12 @@ td select { width: 110px; }
 .quota-bar i.bad { background: var(--danger); }
 .quota-source { font-size: 11px; color: var(--muted); }
 
+/* 上传安装包的进度条：复用配额条的视觉，单独留出上边距不贴按钮 */
+.upload-bar { margin-top: 12px; height: 6px; }
+.upload-bar i { width: 0; transition: width .12s linear; }
+#clients-table td.wrap { max-width: 260px; word-break: break-word; }
+#clients-table td .ghost + .ghost { margin-left: 6px; }
+
 .toast {
   position: fixed; right: 24px; bottom: 24px; z-index: 50;
   max-width: 420px; padding: 11px 16px; border-radius: 9px;

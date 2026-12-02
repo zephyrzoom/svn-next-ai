@@ -10,22 +10,25 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Json, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
 use vcs_core::{
     EffectiveQuota, Error, ErrorCode, RegistrationStatus, RepoCreationStatus, RepoMemberRole,
     RepoStatus, Result as CoreResult, Role,
 };
 use vcs_server::{
-    authenticate_ldap, ActorKind, AdminOverview, AdminUser, GcJobStatus, LdapPublicConfig,
-    LdapSettings, LdapTestOutcome, MemberInfo, PurgeCandidate, PurgeEstimate, PurgeOutcome,
-    PurgedPathInfo, RegistrationInfo, RepoInfo, RepoQuotaRequestInfo, RepoRequestInfo, ServerStore,
-    Session, StorageCapacity, TlsMode, UsageInfo, UserInfo,
+    authenticate_ldap, ActorKind, AdminOverview, AdminUser, ClientRelease, GcJobStatus,
+    LdapPublicConfig, LdapSettings, LdapTestOutcome, MemberInfo, PurgeCandidate, PurgeEstimate,
+    PurgeOutcome, PurgedPathInfo, RegistrationInfo, RepoInfo, RepoQuotaRequestInfo,
+    RepoRequestInfo, ServerStore, Session, StorageCapacity, TlsMode, UsageInfo, UserInfo,
+    CLIENT_PLATFORMS,
 };
 
 use crate::Store;
@@ -99,8 +102,25 @@ pub fn app(store: Store) -> Router {
         .route("/api/repos/:id/purged", get(purged))
         .route("/api/repos/:id/gc", post(run_gc))
         .route("/api/repos/:id/gc/:job_id", get(gc_status))
+        .route(
+            "/api/client-releases",
+            get(client_releases)
+                .post(upload_client_release)
+                // 安装包动辄上百 MiB：这个路由单独抬高请求体上限（其余接口仍是默认 2 MiB）。
+                // 鉴权发生在 handler 里，而 multipart 解析在 handler 之前，所以上限
+                // 本身就是未认证请求能消耗的上限，别设成「无限」。
+                .layer(DefaultBodyLimit::max(MAX_CLIENT_RELEASE_BYTES)),
+        )
+        .route(
+            "/api/client-releases/:id/withdraw",
+            post(withdraw_client_release),
+        )
+        .route("/api/client-releases/:id", delete(delete_client_release))
         .with_state(state)
 }
+
+/// 单个安装包的上限。留足余量（Electron 打包产物通常 80~150 MiB）。
+const MAX_CLIENT_RELEASE_BYTES: usize = 1024 * 1024 * 1024;
 
 /// 绑定并运行 HTTP 管理端，直到进程退出。
 #[allow(dead_code)]
@@ -485,6 +505,16 @@ fn ldap_json(c: &LdapPublicConfig) -> Value {
 
 fn ldap_test_json(t: &LdapTestOutcome) -> Value {
     json!({ "bound_dn": t.bound_dn, "user_count_sample": t.user_count_sample })
+}
+
+fn client_release_json(r: &ClientRelease) -> Value {
+    json!({
+        "release_id": r.release_id, "platform": r.platform, "version": r.version,
+        "file_name": r.file_name, "size_bytes": r.size_bytes,
+        "content_hash": r.content_hash, "notes": r.notes,
+        "uploaded_at": r.uploaded_at, "uploaded_by": r.uploaded_by,
+        "withdrawn": r.withdrawn,
+    })
 }
 
 /// 把界面表单还原成完整的目录配置；`bind_password` 留空由调用方沿用旧值。
@@ -1341,6 +1371,293 @@ async fn gc_status(
             &id,
             &job_id,
         )?))
+    })
+    .await
+}
+
+// ---------------- 客户端版本分发 ----------------
+//
+// 上传：multipart/form-data，字段 platform / version / notes / file。
+// 文件**流式写入暂存目录**再登记，全程不把安装包读进内存；哈希与大小在落盘后
+// 用 `vcs_core::hash_file` 单趟算出（blake3，客户端下载完用它校验）。
+//
+// 推送判定不在这一层：管理端只负责「有哪些版本」，哪个版本会被推给客户端
+// 由 `ServerStore::latest_client_release` 决定（同平台版本号最高且未撤回）。
+
+async fn client_releases(State(state): State<AdminState>, headers: HeaderMap) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    run(&state, move |store| {
+        let items = store.list_client_releases(&session)?;
+        // 每个平台「当前推送的是哪一版」单独带出来：界面不用自己再比一遍版本号，
+        // 也避免前端与后端的版本比较规则漂移成两套。
+        let mut latest = serde_json::Map::new();
+        for platform in CLIENT_PLATFORMS {
+            let value = store
+                .latest_client_release(platform)?
+                .map(|r| json!({ "release_id": r.release_id, "version": r.version }))
+                .unwrap_or(Value::Null);
+            latest.insert(platform.to_string(), value);
+        }
+        Ok(json!({
+            "items": items.iter().map(client_release_json).collect::<Vec<_>>(),
+            "latest": Value::Object(latest),
+            "platforms": CLIENT_PLATFORMS,
+            "max_bytes": MAX_CLIENT_RELEASE_BYTES,
+        }))
+    })
+    .await
+}
+
+async fn upload_client_release(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+
+    let mut platform = String::new();
+    let mut version = String::new();
+    let mut notes = String::new();
+    let mut staged: Option<(PathBuf, String, u64)> = None;
+
+    loop {
+        let field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => break,
+            Err(err) => {
+                return failure(
+                    StatusCode::BAD_REQUEST,
+                    format!("上传数据格式错误（安装包过大或连接中断）：{err}"),
+                    None,
+                )
+            }
+        };
+        let name = field.name().unwrap_or_default().to_string();
+        match name.as_str() {
+            "platform" => platform = field.text().await.unwrap_or_default(),
+            "version" => version = field.text().await.unwrap_or_default(),
+            "notes" => notes = field.text().await.unwrap_or_default(),
+            "file" => {
+                let file_name = field.file_name().unwrap_or("installer.bin").to_string();
+                match persist_upload(&state, field, &file_name).await {
+                    Ok(done) => staged = Some(done),
+                    Err(resp) => return resp,
+                }
+            }
+            _ => {
+                // 未知字段直接丢弃：多传一个说明字段不该让整次上传失败。
+            }
+        }
+    }
+
+    let Some((staged_path, file_name, size)) = staged else {
+        return failure(StatusCode::BAD_REQUEST, "请选择要上传的安装包文件", None);
+    };
+
+    // 落盘后单趟算哈希：上传路径上多读一遍本地文件，换来「边写边算」那套
+    // 复杂逻辑不需要出现在 HTTP handler 里。
+    let hash_path = staged_path.clone();
+    let hashed = tokio::task::spawn_blocking(move || vcs_core::hash_file(&hash_path)).await;
+    let (hash_hex, actual_size) = match hashed {
+        Ok(Ok((hash, bytes))) => (vcs_core::to_hex(&hash), bytes),
+        Ok(Err(err)) => {
+            let _ = std::fs::remove_file(&staged_path);
+            return failure(
+                StatusCode::BAD_REQUEST,
+                format!("读取已上传文件失败：{err}"),
+                None,
+            );
+        }
+        Err(join) => {
+            let _ = std::fs::remove_file(&staged_path);
+            return failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("计算文件哈希失败：{join}"),
+                None,
+            );
+        }
+    };
+    if actual_size == 0 {
+        let _ = std::fs::remove_file(&staged_path);
+        return failure(StatusCode::BAD_REQUEST, "安装包是空文件", None);
+    }
+
+    let store = state.store.clone();
+    let finalize_path = staged_path.clone();
+    let outcome = tokio::task::spawn_blocking(move || {
+        let guard = store.lock().unwrap_or_else(|e| e.into_inner());
+        guard.create_client_release(
+            &session,
+            vcs_server::ClientReleaseUpload {
+                platform: &platform,
+                version: &version,
+                file_name: &file_name,
+                staged: &finalize_path,
+                content_hash: &hash_hex,
+                size_bytes: actual_size,
+                notes: &notes,
+            },
+        )
+    })
+    .await;
+    match outcome {
+        Ok(Ok(release)) => success(json!({
+            "release": client_release_json(&release),
+            "received_bytes": size,
+        })),
+        Ok(Err(err)) => {
+            // 登记失败（版本重复、版本号不合法……）就别把暂存文件留下。
+            let _ = std::fs::remove_file(&staged_path);
+            failure(
+                StatusCode::BAD_REQUEST,
+                err.message,
+                Some(format!("{:?}", err.code)),
+            )
+        }
+        Err(join) => failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("登记客户端版本失败：{join}"),
+            None,
+        ),
+    }
+}
+
+/// 把一个 multipart 文件字段流式写进暂存目录，返回（路径、文件名、字节数）。
+async fn persist_upload(
+    state: &AdminState,
+    mut field: axum::extract::multipart::Field<'_>,
+    file_name: &str,
+) -> std::result::Result<(PathBuf, String, u64), Response> {
+    let token = format!(
+        "up-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let store = state.store.clone();
+    let path = match tokio::task::spawn_blocking(move || {
+        let guard = store.lock().unwrap_or_else(|e| e.into_inner());
+        guard.client_release_staging_path(&token)
+    })
+    .await
+    {
+        Ok(Ok(path)) => path,
+        Ok(Err(err)) => {
+            return Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                err.message,
+                Some(format!("{:?}", err.code)),
+            ))
+        }
+        Err(join) => {
+            return Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("准备上传目录失败：{join}"),
+                None,
+            ))
+        }
+    };
+
+    let mut file = match tokio::fs::File::create(&path).await {
+        Ok(file) => file,
+        Err(err) => {
+            return Err(failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("创建暂存文件失败：{err}"),
+                None,
+            ))
+        }
+    };
+    let mut size = 0u64;
+    loop {
+        match field.chunk().await {
+            Ok(Some(chunk)) => {
+                size += chunk.len() as u64;
+                if size > MAX_CLIENT_RELEASE_BYTES as u64 {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(failure(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        format!(
+                            "安装包超过上限（{} MiB）",
+                            MAX_CLIENT_RELEASE_BYTES / 1024 / 1024
+                        ),
+                        None,
+                    ));
+                }
+                if let Err(err) = file.write_all(&chunk).await {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(failure(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("写入安装包失败：{err}"),
+                        None,
+                    ));
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(failure(
+                    StatusCode::BAD_REQUEST,
+                    format!("读取上传数据失败：{err}"),
+                    None,
+                ));
+            }
+        }
+    }
+    if let Err(err) = file.flush().await {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("保存安装包失败：{err}"),
+            None,
+        ));
+    }
+    drop(file);
+    Ok((path, file_name.to_string(), size))
+}
+
+async fn withdraw_client_release(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let withdrawn = b(&body, "withdrawn");
+    run(&state, move |store| {
+        let release = store.set_client_release_withdrawn(&session, &id, withdrawn)?;
+        Ok(json!({ "release": client_release_json(&release) }))
+    })
+    .await
+}
+
+async fn delete_client_release(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    run(&state, move |store| {
+        store.delete_client_release(&session, &id)?;
+        Ok(json!({}))
     })
     .await
 }

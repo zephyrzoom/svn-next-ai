@@ -4,13 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "svn-next gRPC 服务层：把 ServerStore 包成 vcs.repo.v1 三个 service（由 vcs serve 调用）"
+description = "svn-next gRPC 服务层：把 ServerStore 包成 vcs.repo.v1 四个 service（由 vcs serve 调用）"
 
 [dependencies]
 tonic = "0.12"
-axum = "0.7"
+axum = { version = "0.7", features = ["multipart"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util"] }
 tokio-stream = "0.1"
 vcs-core.workspace = true
 vcs-proto.workspace = true

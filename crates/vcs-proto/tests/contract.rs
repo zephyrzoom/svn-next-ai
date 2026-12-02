@@ -53,12 +53,17 @@ fn error_code_numbers_are_stable() {
 }
 
 #[test]
-fn three_services_are_generated() {
+fn all_services_are_generated() {
     // 只要服务定义还在，下面这些类型就必须存在；顺带证明客户端桩可编译。
     fn _repo(_c: pb::repo_service_client::RepoServiceClient<tonic::transport::Channel>) {}
     fn _auth(_c: pb::auth_service_client::AuthServiceClient<tonic::transport::Channel>) {}
     fn _admin(
         _c: pb::repo_admin_service_client::RepoAdminServiceClient<tonic::transport::Channel>,
+    ) {
+    }
+    // 版本分发单独一个 service：免认证，登录前也要能检查更新。
+    fn _update(
+        _c: pb::client_update_service_client::ClientUpdateServiceClient<tonic::transport::Channel>,
     ) {
     }
 }

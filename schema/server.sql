@@ -377,3 +377,28 @@ CREATE TABLE IF NOT EXISTS pat_tokens (
 );
 
 CREATE INDEX IF NOT EXISTS idx_pat_user ON pat_tokens (user_id);
+
+-- ---------------- 客户端版本分发 ----------------
+
+-- 管理端上传的桌面客户端安装包。文件本体落在 <store>/client-releases/<release_id>/<file_name>，
+-- 这里只存元数据；content_hash 是 blake3 十六进制，客户端下载完必须校验。
+--
+-- 推送规则：同一平台里**版本号最高的未撤回记录**就是当前推送版本。
+-- 撤回（withdrawn=1）后自动回落到次高版本，不用另外维护 latest 指针。
+-- (platform, version) 唯一：同一个平台不允许存在两份同版本号，避免「装的是哪一份」说不清。
+CREATE TABLE IF NOT EXISTS client_releases (
+  release_id   TEXT PRIMARY KEY,
+  platform     TEXT NOT NULL CHECK (platform IN ('darwin', 'windows', 'linux')),
+  version      TEXT NOT NULL,
+  file_name    TEXT NOT NULL,
+  size_bytes   BIGINT NOT NULL DEFAULT 0,
+  content_hash TEXT NOT NULL,
+  notes        TEXT NOT NULL DEFAULT '',
+  uploaded_at  BIGINT NOT NULL,
+  uploaded_by  TEXT NOT NULL,
+  withdrawn    INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (platform, version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_client_releases_platform
+  ON client_releases (platform, uploaded_at DESC);

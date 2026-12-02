@@ -1008,6 +1008,41 @@ function verify({ app, BrowserWindow, ipcMain }) {
         problems.push(`自动刷新求值失败：${err && err.message}`);
       }
 
+      // 帮助与更新：帮助页要有完整目录与分节；更新弹窗能开、能关，
+      // 「稍后提醒」只压住当前版本（同一个版本不再自动弹）。
+      let help = {};
+      try {
+        help = await win.webContents.executeJavaScript(`(async () => {
+          const shell = document.getElementById('app-shell');
+          shell.classList.remove('hidden');
+          await refreshAppInfo();
+          openHelp();
+          const toc = document.querySelectorAll('.help-toc a').length;
+          const sections = document.querySelectorAll('.help-body section').length;
+          const versionRow = Boolean(document.getElementById('help-version-now'));
+          state.update.current = '0.1.0';
+          state.update.latest = {
+            releaseId: 'cl_smoke', platform: 'darwin', version: '0.2.0',
+            fileName: 'svn-next-0.2.0.dmg', sizeBytes: 2048, contentHash: 'x',
+            notes: '冒烟说明', releasedAt: 0,
+          };
+          showUpdateModal();
+          const modalVisible = !document.getElementById('update-modal').classList.contains('hidden');
+          const notes = document.getElementById('update-modal-notes').textContent;
+          const later = document.getElementById('update-modal-later');
+          later.click();
+          const closed = document.getElementById('update-modal').classList.contains('hidden');
+          const dismissed = state.update.dismissed;
+          closeHelp();
+          state.update.latest = null;
+          state.update.dismissed = '';
+          shell.classList.add('hidden');
+          return { toc, sections, versionRow, modalVisible, notes, closed, dismissed };
+        })()`);
+      } catch (err) {
+        problems.push(`帮助与更新求值失败：${err && err.message}`);
+      }
+
       const checks = {
         页面标题: info.title === 'svn-next',
         // 桌面端剥离管理 UI 后 id 数下降，阈值按「仓库使用」客户端的实际结构设定。
@@ -1088,6 +1123,12 @@ function verify({ app, BrowserWindow, ipcMain }) {
           picker.queryShown === '王五',
         搜索行不含权限分类:
           picker.searchRowHasRole === false && picker.roleInsidePicker === true,
+        // 帮助页是客户端内的说明书：目录与分节一一对应，版本卡片在位。
+        有帮助页与完整目录: help.toc === 14 && help.sections === 14 && help.versionRow === true,
+        // 自动推送的提醒必须能开、能关，「稍后提醒」只压住当前版本。
+        更新弹窗可开可关且记住稍后提醒:
+          help.modalVisible === true && help.notes === '冒烟说明' &&
+          help.closed === true && help.dismissed === '0.2.0',
         更新中按钮有忙碌态且其它动盘入口一起禁用:
           jobGuard.began === true &&
           jobGuard.busy?.updateDisabled === true &&
