@@ -83,13 +83,19 @@
           <div class="nav-title">仓库</div>
           <ul id="repo-nav" class="repo-nav"></ul>
           <button id="nav-new-repo" class="nav-add" type="button">＋ 申请新建仓库</button>
-          <!-- 左下角：帮助入口与身份区。帮助页是客户端里唯一的「说明书」，菜单里也有同一个入口 -->
-          <button id="nav-help" class="nav-help" type="button">帮助 · 版本说明</button>
-          <button id="nav-feedback" class="nav-help" type="button">意见反馈</button>
-          <!-- 左下角身份区：只留姓名与退出登录，不展示角色、会话到期等细节 -->
-          <div class="nav-user">
-            <span id="who" class="who"></span>
-            <button id="disconnect" class="ghost">退出登录</button>
+          <!-- 侧栏底部是「应用级」区域，不属于任何仓库：一行工具入口 + 身份。
+               帮助与反馈既不是仓库也不是账号，单独堆两条全宽文字会被误读成仓库项，
+               所以收成一行小工具条，和姓名 / 退出登录同处一个 footer。 -->
+          <div class="nav-footer">
+            <div class="nav-tools">
+              <button id="nav-help" class="nav-tool" type="button">帮助</button>
+              <span class="nav-tools-dot" aria-hidden="true">·</span>
+              <button id="nav-feedback" class="nav-tool" type="button">意见反馈</button>
+            </div>
+            <div class="nav-user">
+              <span id="who" class="who"></span>
+              <button id="disconnect" class="ghost">退出登录</button>
+            </div>
           </div>
         </nav>
 
@@ -416,7 +422,10 @@
           <section class="view hidden" id="view-help" data-view="help">
             <div class="view-head">
               <h1>使用帮助</h1>
-              <button id="back-from-help" class="ghost" type="button">返回</button>
+              <div class="head-actions">
+                <button id="help-feedback" class="ghost" type="button">意见反馈</button>
+                <button id="back-from-help" class="ghost" type="button">返回</button>
+              </div>
             </div>
             <p class="view-sub">
               svn-next 桌面端只做一件事：把仓库内容检出到本地，改完提交回去。下面的说明按界面上的使用顺序排列，

@@ -2802,6 +2802,8 @@ el('banner').addEventListener('click', clearBanner);
 // 帮助与版本更新：菜单（帮助 → 使用帮助 / 检查更新）与界面按钮走同一套函数。
 el('nav-help').addEventListener('click', openHelp);
 el('nav-feedback').addEventListener('click', () => void openFeedback());
+// 帮助页头部的「意见反馈」：边看说明边提问题，不用先退回工作区
+el('help-feedback').addEventListener('click', () => void openFeedback());
 el('feedback-form').addEventListener('submit', (event) => {
   event.preventDefault();
   void guard('提交反馈', submitFeedback);

@@ -453,14 +453,11 @@ button.ghost.danger {
   border-style: solid;
 }
 
-/* 左下角身份区：顶住侧栏底部，姓名占剩余宽度、过长省略 */
+/* 身份区：姓名占剩余宽度、过长省略；撑底与分割线由 .nav-footer 负责 */
 .nav-user {
-  margin-top: auto;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px;
-  border-top: 1px solid var(--line);
 }
 
 .nav-user .who {
@@ -501,6 +498,11 @@ button.ghost.danger {
   color: var(--muted);
   font-size: 12px;
   margin: 0;
+}
+
+.view-head .head-actions {
+  margin-left: auto;
+  align-items: center;
 }
 
 .view-head .muted {
@@ -1232,22 +1234,43 @@ button.ghost:disabled:hover {
 
 /* ---------- 帮助页：左侧目录 + 右侧说明书 ---------- */
 
-/* 帮助入口固定贴在身份区上方，不抢仓库列表的空间，也不参与「常用」排序 */
-.nav-help {
+/* 侧栏底部：应用级入口（帮助 / 意见反馈）与身份区共用一个 footer。
+   帮助与反馈不做成两条全宽列表项——那会被当成「仓库列表的一部分」。 */
+.nav-footer {
+  margin-top: auto;
   flex: 0 0 auto;
-  width: 100%;
-  text-align: left;
-  border: none;
-  background: transparent;
-  padding: 7px 10px;
-  border-radius: 7px;
-  color: var(--muted);
-  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--line);
 }
 
-.nav-help:hover {
+.nav-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  /* 抵掉第一个按钮的左右内边距：文字起点与下方姓名对齐 */
+  margin-left: -6px;
+}
+
+.nav-tool {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 6px;
+}
+
+.nav-tool:hover {
   background: var(--panel);
   color: var(--accent);
+}
+
+.nav-tools-dot {
+  color: var(--line);
+  font-size: 12px;
 }
 
 .help-layout {
