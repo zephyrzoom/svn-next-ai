@@ -211,8 +211,15 @@ export interface AppInfoDto {
   updatesDir: string;
 }
 
-/** 菜单里点「使用帮助 / 检查更新」时投递给渲染层的命令。 */
-export type MenuCommandDto = 'help' | 'update';
+/** 菜单里点「使用帮助 / 检查更新 / 意见反馈」时投递给渲染层的命令。 */
+export type MenuCommandDto = 'help' | 'update' | 'feedback';
+
+/** 桌面端提交的意见反馈；版本号与平台由主进程补齐，界面不传。 */
+export interface FeedbackInputDto {
+  category: 'bug' | 'idea' | 'other';
+  content: string;
+  contact?: string;
+}
 
 export interface UpdateProgressDto {
   releaseId: string;
@@ -326,8 +333,10 @@ export interface VcsApi {
   /** 历史里删掉、HEAD 里已经没有的路径。 */
   deletedPaths(repoId: string): Promise<Envelope<string[]>>;
 
-  // —— 应用信息与客户端更新 ——
+  // —— 应用信息、意见反馈与客户端更新 ——
   appInfo(): Promise<Envelope<AppInfoDto>>;
+  /** 提交意见反馈（需已登录；服务端记提交人）。 */
+  submitFeedback(input: FeedbackInputDto): Promise<Envelope<{ feedbackId: string }>>;
   /** 检查服务端有没有比自己新的版本（免认证，登录页也能查）。 */
   checkUpdate(target?: string): Promise<Envelope<UpdateCheckDto>>;
   /** 下载安装包并按哈希校验；进度通过 onUpdateProgress 推送。 */
@@ -394,6 +403,7 @@ const api: VcsApi = {
   deletedPaths: (repoId) => ipcRenderer.invoke('vcs:deletedPaths', repoId),
 
   appInfo: () => ipcRenderer.invoke('vcs:appInfo'),
+  submitFeedback: (input) => ipcRenderer.invoke('vcs:submitFeedback', input),
   checkUpdate: (target) => ipcRenderer.invoke('vcs:checkUpdate', target),
   downloadUpdate: (release, target) =>
     ipcRenderer.invoke('vcs:downloadUpdate', release, target),

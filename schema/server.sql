@@ -402,3 +402,28 @@ CREATE TABLE IF NOT EXISTS client_releases (
 
 CREATE INDEX IF NOT EXISTS idx_client_releases_platform
   ON client_releases (platform, uploaded_at DESC);
+
+-- ---------------- 客户端意见反馈 ----------------
+
+-- 桌面端提交的反馈。用户名 / 姓名在这里存一份快照：账号可能被改名或停用，
+-- 但「当时是谁提的」要一直看得到。
+-- handled_at 非空表示管理员已处理；反馈不做软删除，管理员确认无用后直接删行。
+CREATE TABLE IF NOT EXISTS client_feedback (
+  feedback_id TEXT PRIMARY KEY,
+  user_id     TEXT NOT NULL,
+  username    TEXT NOT NULL,
+  display_name TEXT NOT NULL DEFAULT '',
+  category    TEXT NOT NULL CHECK (category IN ('bug', 'idea', 'other')),
+  content     TEXT NOT NULL,
+  contact     TEXT NOT NULL DEFAULT '',
+  app_version TEXT NOT NULL DEFAULT '',
+  platform    TEXT NOT NULL DEFAULT '',
+  created_at  BIGINT NOT NULL,
+  handled_at  BIGINT,
+  handled_by  TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_client_feedback_created
+  ON client_feedback (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_client_feedback_open
+  ON client_feedback (handled_at, created_at DESC);

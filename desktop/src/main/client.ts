@@ -276,6 +276,16 @@ export interface RevisionInfo {
  * 客户端只需要 releaseId + 哈希 + 大小，不必再知道管理端的 HTTP 地址
  * （那个地址客户端本来就看不到，也不该假设它可达）。
  */
+/** 桌面端提交的一条意见反馈（服务端会补上提交人与时间）。 */
+export interface ClientFeedbackInput {
+  /** bug（问题反馈）/ idea（功能建议）/ other（其他）。 */
+  category: string;
+  content: string;
+  contact: string;
+  appVersion: string;
+  platform: string;
+}
+
 export interface ClientReleaseDto {
   releaseId: string;
   platform: string;
@@ -569,6 +579,7 @@ export class VcsClient {
   private readonly repo: Record<string, Unary>;
   private readonly admin: Record<string, Unary>;
   private readonly releases: Record<string, Unary>;
+  private readonly feedback: Record<string, Unary>;
   private raw: grpc.Client[] = [];
   private token?: string;
   private expiresAt = 0;
@@ -595,11 +606,15 @@ export class VcsClient {
     // 版本分发独立成一个 service：它免认证（登录前也要能检查更新），
     // 与需要 token 的三个 service 分开建连接，语义更清楚。
     const releases = new v1.ClientUpdateService(target, credentials, options);
-    this.raw = [auth, repo, admin, releases];
+    // 意见反馈要带登录态（服务端按 token 记提交人），但仍单独建连接：
+    // 它既不属于仓库操作，也不属于免认证的版本分发。
+    const feedback = new v1.ClientFeedbackService(target, credentials, options);
+    this.raw = [auth, repo, admin, releases, feedback];
     this.auth = auth as Record<string, Unary>;
     this.repo = repo as Record<string, Unary>;
     this.admin = admin as Record<string, Unary>;
     this.releases = releases as Record<string, Unary>;
+    this.feedback = feedback as Record<string, Unary>;
   }
 
   close(): void {
@@ -662,6 +677,24 @@ export class VcsClient {
   logout(): void {
     this.token = undefined;
     this.expiresAt = 0;
+  }
+
+  /**
+   * 提交一条意见反馈，返回服务端分配的 feedback_id。
+   *
+   * 需要登录态：服务端用 token 记下提交人（用户名 / 姓名快照），
+   * 管理端才看得到「谁提的、怎么联系」。
+   */
+  async submitFeedback(input: ClientFeedbackInput): Promise<string> {
+    const resp = await this.invoke<any>(this.feedback, 'submitFeedback', {
+      category: input.category,
+      content: input.content,
+      contact: input.contact,
+      appVersion: input.appVersion,
+      platform: input.platform,
+    });
+    assertOk(resp.status);
+    return String(resp.feedbackId ?? '');
   }
 
   /**

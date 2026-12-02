@@ -2374,3 +2374,105 @@ fn repeated_purge_of_the_same_path_does_not_duplicate_markers() {
         .unwrap()
         .is_empty());
 }
+
+// ---------------- 客户端意见反馈 ----------------
+
+#[test]
+fn client_feedback_is_recorded_with_snapshot_and_handled_by_admin() {
+    let sb = Sandbox::new("feedback");
+    let store = sb.store();
+    let alice = admin(&store);
+    store
+        .create_user(&alice, "bob", "李波", PASSWORD, Role::User)
+        .unwrap();
+    let (token, _) = store.login("bob", PASSWORD).unwrap();
+    let bob = store.authenticate(&token).unwrap();
+
+    let feedback = store
+        .submit_client_feedback(
+            &bob,
+            "bug",
+            "  更新大文件时界面卡住了  ",
+            "bob@example.com",
+            "0.1.0",
+            "darwin",
+        )
+        .unwrap();
+    assert_eq!(feedback.content, "更新大文件时界面卡住了");
+    // 提交时的用户名 / 姓名是快照：账号后续改名也不影响「当时是谁提的」。
+    assert_eq!(feedback.username, "bob");
+    assert_eq!(feedback.display_name, "李波");
+    assert_eq!(feedback.app_version, "0.1.0");
+    assert!(feedback.handled_at.is_none());
+
+    // 普通用户不能查看反馈列表。
+    let denied = store.list_client_feedback(&bob, None, 10).unwrap_err();
+    assert_eq!(denied.code, ErrorCode::PermissionDenied);
+
+    let items = store.list_client_feedback(&alice, Some(false), 10).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(store.pending_client_feedback_count(&alice).unwrap(), 1);
+
+    let handled = store
+        .set_client_feedback_handled(&alice, &feedback.feedback_id, true)
+        .unwrap();
+    assert!(handled.handled_at.is_some());
+    // handled_by 落库存 user_id，读出来换成用户名：管理端不该对着 u_xxx 猜是谁处理的。
+    assert_eq!(handled.handled_by.as_deref(), Some("alice"));
+    assert_eq!(store.pending_client_feedback_count(&alice).unwrap(), 0);
+    assert!(store
+        .list_client_feedback(&alice, Some(false), 10)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .list_client_feedback(&alice, Some(true), 10)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    store
+        .delete_client_feedback(&alice, &feedback.feedback_id)
+        .unwrap();
+    assert!(store
+        .list_client_feedback(&alice, None, 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn client_feedback_rejects_bad_input_and_flooding() {
+    let sb = Sandbox::new("feedback-invalid");
+    let store = sb.store();
+    let alice = admin(&store);
+
+    let unknown = store
+        .submit_client_feedback(&alice, "praise", "很好", "", "", "")
+        .unwrap_err();
+    assert_eq!(unknown.code, ErrorCode::InvalidArgument);
+    let empty = store
+        .submit_client_feedback(&alice, "bug", "   ", "", "", "")
+        .unwrap_err();
+    assert_eq!(empty.code, ErrorCode::InvalidArgument);
+    let long = "字".repeat(vcs_server::FEEDBACK_MAX_CHARS + 1);
+    assert!(
+        store
+            .submit_client_feedback(&alice, "bug", &long, "", "", "")
+            .is_err(),
+        "超过字数上限必须拒绝"
+    );
+
+    store
+        .submit_client_feedback(&alice, "idea", "希望支持分支", "", "0.1.0", "linux")
+        .unwrap();
+    // 同一账号 5 秒内第二条：拒绝（连点 / 网络重试不会在管理端堆重复条目）。
+    let flood = store
+        .submit_client_feedback(&alice, "idea", "再来一条", "", "", "")
+        .unwrap_err();
+    assert_eq!(flood.code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        store.list_client_feedback(&alice, None, 10).unwrap().len(),
+        1
+    );
+}

@@ -1043,6 +1043,40 @@ function verify({ app, BrowserWindow, ipcMain }) {
         problems.push(`帮助与更新求值失败：${err && err.message}`);
       }
 
+      // 意见反馈：左下角入口 / 菜单都走同一个弹窗；内容过短要拦下，正常提交要清空并关闭。
+      let feedback = {};
+      try {
+        feedback = await win.webContents.executeJavaScript(`(async () => {
+          const shell = document.getElementById('app-shell');
+          shell.classList.remove('hidden');
+          const wait = () => new Promise((resolve) => setTimeout(resolve, 250));
+          await openFeedback();
+          const modalOpen = !document.getElementById('feedback-modal').classList.contains('hidden');
+          const meta = document.getElementById('feedback-meta').textContent;
+          document.getElementById('feedback-content').value = '更新大文件时进度卡住';
+          document.getElementById('feedback-contact').value = 'a@example.com';
+          document.getElementById('feedback-form').dispatchEvent(
+            new Event('submit', { cancelable: true, bubbles: true }),
+          );
+          await wait();
+          const closed = document.getElementById('feedback-modal').classList.contains('hidden');
+          const bannerText = document.getElementById('banner').textContent;
+          const cleared = document.getElementById('feedback-content').value === '';
+          await openFeedback();
+          document.getElementById('feedback-content').value = '啊';
+          document.getElementById('feedback-form').dispatchEvent(
+            new Event('submit', { cancelable: true, bubbles: true }),
+          );
+          await wait();
+          const stillOpen = !document.getElementById('feedback-modal').classList.contains('hidden');
+          closeFeedback();
+          shell.classList.add('hidden');
+          return { modalOpen, meta, closed, bannerText, cleared, stillOpen };
+        })()`);
+      } catch (err) {
+        problems.push(`意见反馈求值失败：${err && err.message}`);
+      }
+
       const checks = {
         页面标题: info.title === 'svn-next',
         // 桌面端剥离管理 UI 后 id 数下降，阈值按「仓库使用」客户端的实际结构设定。
@@ -1125,6 +1159,14 @@ function verify({ app, BrowserWindow, ipcMain }) {
           picker.searchRowHasRole === false && picker.roleInsidePicker === true,
         // 帮助页是客户端内的说明书：目录与分节一一对应，版本卡片在位。
         有帮助页与完整目录: help.toc === 14 && help.sections === 14 && help.versionRow === true,
+        // 意见反馈：弹窗可开、能提交（关闭 + 清空 + 提示），过短内容被拦下。
+        意见反馈可提交且校验内容:
+          feedback.modalOpen === true &&
+          feedback.closed === true &&
+          feedback.cleared === true &&
+          feedback.stillOpen === true &&
+          String(feedback.bannerText || '').includes('反馈已提交') &&
+          String(feedback.meta || '').includes('账号'),
         // 自动推送的提醒必须能开、能关，「稍后提醒」只压住当前版本。
         更新弹窗可开可关且记住稍后提醒:
           help.modalVisible === true && help.notes === '冒烟说明' &&

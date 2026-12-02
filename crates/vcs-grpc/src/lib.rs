@@ -35,6 +35,9 @@ use vcs_core::{
 };
 use vcs_proto::vcs::repo::v1 as pb;
 use vcs_proto::vcs::repo::v1::auth_service_server::{AuthService, AuthServiceServer};
+use vcs_proto::vcs::repo::v1::client_feedback_service_server::{
+    ClientFeedbackService, ClientFeedbackServiceServer,
+};
 use vcs_proto::vcs::repo::v1::client_update_service_server::{
     ClientUpdateService, ClientUpdateServiceServer,
 };
@@ -2944,6 +2947,44 @@ impl Iterator for ReleaseStream {
     }
 }
 
+// ---------------- ClientFeedbackService ----------------
+//
+// 桌面端的意见反馈只有「提交」一个 RPC，且**需要登录**：服务端要记下是谁提的
+// （用户名 / 姓名快照），管理端才回得了信。查看与处理都在 HTTP 管理端，
+// 走管理员门，不从这里暴露。
+
+#[tonic::async_trait]
+impl ClientFeedbackService for RepoApi {
+    async fn submit_feedback(
+        &self,
+        request: Request<pb::SubmitClientFeedbackRequest>,
+    ) -> Result<Response<pb::SubmitClientFeedbackResponse>, Status> {
+        let session = self.api.session(&request)?;
+        let req = request.into_inner();
+        let result = {
+            let store = self.api.store();
+            store.submit_client_feedback(
+                &session,
+                &req.category,
+                &req.content,
+                &req.contact,
+                &req.app_version,
+                &req.platform,
+            )
+        };
+        match result {
+            Ok(feedback) => Ok(Response::new(pb::SubmitClientFeedbackResponse {
+                status: Some(status_ok()),
+                feedback_id: feedback.feedback_id,
+            })),
+            Err(err) => Ok(Response::new(pb::SubmitClientFeedbackResponse {
+                status: Some(status_err(&err)),
+                ..Default::default()
+            })),
+        }
+    }
+}
+
 #[tonic::async_trait]
 impl ClientUpdateService for RepoApi {
     async fn check_client_update(
@@ -3005,7 +3046,7 @@ impl ClientUpdateService for RepoApi {
 
 // ---------------- 装配与启动 ----------------
 
-/// 把四个 service 装进一个 tonic router。
+/// 把五个 service 装进一个 tonic router。
 ///
 /// 单独暴露 `router` 是为了测试能在进程内起服务：`serve_with_incoming` 可以用
 /// 内核分配的端口（`:0`），不必在 CI 上抢固定端口。
@@ -3023,6 +3064,12 @@ pub fn router(store: Store) -> tonic::transport::server::Router {
         .add_service(
             // 版本分发：免认证（登录前就要能检查更新），见 ClientUpdateService 的实现注释。
             ClientUpdateServiceServer::new(RepoApi::new(store.clone()))
+                .max_decoding_message_size(MAX_MESSAGE_BYTES)
+                .max_encoding_message_size(MAX_MESSAGE_BYTES),
+        )
+        .add_service(
+            // 意见反馈：提交要登录（要记提交人），查看在 HTTP 管理端。
+            ClientFeedbackServiceServer::new(RepoApi::new(store.clone()))
                 .max_decoding_message_size(MAX_MESSAGE_BYTES)
                 .max_encoding_message_size(MAX_MESSAGE_BYTES),
         )

@@ -199,3 +199,18 @@ td select { width: 110px; }
   .split, .form-grid { grid-template-columns: 1fr; }
   .nav { width: 150px; flex-basis: 150px; }
 }
+
+/* 意见反馈：内容可能很长，单独一套块状布局，不套用横向 list-item */
+.feedback-item {
+  border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
+  display: flex; gap: 14px; align-items: flex-start; justify-content: space-between;
+  background: #fff;
+}
+.feedback-item .main { min-width: 0; flex: 1 1 auto; }
+.feedback-item .head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.feedback-item .head .who { font-weight: 500; color: var(--ink); font-size: 13px; }
+.feedback-item .body {
+  margin: 8px 0 0; white-space: pre-wrap; word-break: break-word;
+  line-height: 1.65; font-size: 13px;
+}
+.feedback-item .actions { display: flex; gap: 6px; flex: 0 0 auto; flex-wrap: wrap; }

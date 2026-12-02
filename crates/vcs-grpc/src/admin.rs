@@ -24,9 +24,9 @@ use vcs_core::{
     RepoStatus, Result as CoreResult, Role,
 };
 use vcs_server::{
-    authenticate_ldap, ActorKind, AdminOverview, AdminUser, ClientRelease, GcJobStatus,
-    LdapPublicConfig, LdapSettings, LdapTestOutcome, MemberInfo, PurgeCandidate, PurgeEstimate,
-    PurgeOutcome, PurgedPathInfo, RegistrationInfo, RepoInfo, RepoQuotaRequestInfo,
+    authenticate_ldap, ActorKind, AdminOverview, AdminUser, ClientFeedback, ClientRelease,
+    GcJobStatus, LdapPublicConfig, LdapSettings, LdapTestOutcome, MemberInfo, PurgeCandidate,
+    PurgeEstimate, PurgeOutcome, PurgedPathInfo, RegistrationInfo, RepoInfo, RepoQuotaRequestInfo,
     RepoRequestInfo, ServerStore, Session, StorageCapacity, TlsMode, UsageInfo, UserInfo,
     CLIENT_PLATFORMS,
 };
@@ -116,6 +116,12 @@ pub fn app(store: Store) -> Router {
             post(withdraw_client_release),
         )
         .route("/api/client-releases/:id", delete(delete_client_release))
+        .route("/api/client-feedback", get(client_feedback))
+        .route(
+            "/api/client-feedback/:id/handled",
+            post(mark_client_feedback_handled),
+        )
+        .route("/api/client-feedback/:id", delete(delete_client_feedback))
         .with_state(state)
 }
 
@@ -442,6 +448,7 @@ fn overview_json(o: &AdminOverview) -> Value {
         "objects": o.objects, "object_bytes": o.object_bytes,
         "purged_pending": o.purged_pending,
         "deleted_repos": o.deleted_repos,
+        "pending_feedback": o.pending_feedback,
     })
 }
 
@@ -505,6 +512,17 @@ fn ldap_json(c: &LdapPublicConfig) -> Value {
 
 fn ldap_test_json(t: &LdapTestOutcome) -> Value {
     json!({ "bound_dn": t.bound_dn, "user_count_sample": t.user_count_sample })
+}
+
+fn client_feedback_json(f: &ClientFeedback) -> Value {
+    json!({
+        "feedback_id": f.feedback_id, "user_id": f.user_id,
+        "username": f.username, "display_name": f.display_name,
+        "category": f.category, "content": f.content, "contact": f.contact,
+        "app_version": f.app_version, "platform": f.platform,
+        "created_at": f.created_at,
+        "handled_at": f.handled_at, "handled_by": f.handled_by,
+    })
 }
 
 fn client_release_json(r: &ClientRelease) -> Value {
@@ -1657,6 +1675,73 @@ async fn delete_client_release(
     };
     run(&state, move |store| {
         store.delete_client_release(&session, &id)?;
+        Ok(json!({}))
+    })
+    .await
+}
+
+// ---------------- 客户端意见反馈 ----------------
+//
+// 只读列表 + 标记处理 + 删除。反馈内容原样返回（前端按纯文本渲染，不解析 Markdown），
+// 分类标签由前端映射；服务端只校验取值在 bug / idea / other 里。
+
+async fn client_feedback(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let handled = match query.get("handled").map(String::as_str) {
+        Some("pending") => Some(false),
+        Some("handled") => Some(true),
+        _ => None,
+    };
+    let limit = query
+        .get("limit")
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(200);
+    run(&state, move |store| {
+        let items = store.list_client_feedback(&session, handled, limit)?;
+        Ok(json!({
+            "items": items.iter().map(client_feedback_json).collect::<Vec<_>>(),
+            "pending": store.pending_client_feedback_count(&session)?,
+        }))
+    })
+    .await
+}
+
+async fn mark_client_feedback_handled(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let handled = b(&body, "handled");
+    run(&state, move |store| {
+        let item = store.set_client_feedback_handled(&session, &id, handled)?;
+        Ok(json!({ "feedback": client_feedback_json(&item) }))
+    })
+    .await
+}
+
+async fn delete_client_feedback(
+    State(state): State<AdminState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let session = match admin_session(&state, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    run(&state, move |store| {
+        store.delete_client_feedback(&session, &id)?;
         Ok(json!({}))
     })
     .await

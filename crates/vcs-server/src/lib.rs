@@ -42,6 +42,8 @@ pub use ldap::{
     authenticate_ldap, test_ldap_connection, DirectoryUser, LdapPublicConfig, LdapSettings,
     LdapTestOutcome, TlsMode,
 };
+mod feedback;
+pub use feedback::{ClientFeedback, FEEDBACK_CATEGORIES, FEEDBACK_MAX_CHARS};
 mod release;
 pub use release::{
     compare_versions, ClientRelease, ClientReleaseUpload, CLIENT_PLATFORMS, CLIENT_RELEASES_DIR,

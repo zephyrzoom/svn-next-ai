@@ -381,8 +381,9 @@ function showLogin(message = '') {
   el('auth-screen').classList.remove('hidden');
   document.title = 'svn-next';
   clearBanner();
-  // 退出登录 / 会话失效时不该还留着一个「发现新版本」的弹窗挡在登录页上。
+  // 退出登录 / 会话失效时不该还留着「发现新版本」或「意见反馈」的弹窗挡在登录页上。
   hideUpdateModal();
+  closeFeedback();
   closeSettings();
   setAuthMode('login');
   el('password').value = '';
@@ -2558,6 +2559,71 @@ function renderUpdateState() {
   }
 }
 
+// ---------------- 意见反馈 ----------------
+//
+// 入口有两个：左下角「意见反馈」与菜单「帮助 → 意见反馈…」。提交走主进程 →
+// gRPC（需要登录态，服务端按 token 记人），成功后只在界面提示一句编号。
+// 版本号与平台由主进程补齐，界面不算、也不让用户填。
+
+function renderFeedbackMeta() {
+  const parts = [];
+  if (state.update.current) parts.push(`版本 v${state.update.current}`);
+  if (state.update.platform) parts.push(state.update.platform);
+  if (state.user) parts.push(`账号 ${state.user.displayName || state.user.username}`);
+  const node = el('feedback-meta');
+  if (node) node.textContent = parts.length ? `会随反馈一起提交：${parts.join(' · ')}` : '';
+}
+
+async function openFeedback() {
+  if (!state.user) {
+    authMessage('登录后才能提交反馈。');
+    return;
+  }
+  el('feedback-modal').classList.remove('hidden');
+  renderFeedbackMeta();
+  // 版本信息可能还没读过（没进过帮助页）：顺手补一次，失败也不挡提交。
+  if (!state.update.current) await refreshAppInfo();
+  renderFeedbackMeta();
+  el('feedback-content').focus();
+}
+
+function closeFeedback() {
+  el('feedback-modal').classList.add('hidden');
+}
+
+async function submitFeedback() {
+  const content = el('feedback-content').value.trim();
+  if (content.length < 5) {
+    banner('请把问题说清楚一些（至少 5 个字）', 'error');
+    return;
+  }
+  const button = el('feedback-submit');
+  button.disabled = true;
+  button.textContent = '提交中…';
+  try {
+    const result = unwrap(
+      await api.submitFeedback({
+        category: el('feedback-category').value,
+        content,
+        contact: el('feedback-contact').value.trim(),
+      }),
+      '提交反馈',
+    );
+    // 成功才清空：提交失败时用户不该重写一遍。
+    el('feedback-content').value = '';
+    el('feedback-contact').value = '';
+    closeFeedback();
+    banner(
+      result && result.feedbackId
+        ? `反馈已提交（编号 ${result.feedbackId}），管理员会在管理端看到`
+        : '反馈已提交，管理员会在管理端看到',
+    );
+  } finally {
+    button.disabled = false;
+    button.textContent = '提交反馈';
+  }
+}
+
 // ---------------- 工作副本自动刷新 ----------------
 /**
  * 变更是磁盘上的事实，不是界面里的一段记忆：在外面改完文件切回来，列表就该是新的。
@@ -2735,6 +2801,12 @@ el('banner').addEventListener('click', clearBanner);
 
 // 帮助与版本更新：菜单（帮助 → 使用帮助 / 检查更新）与界面按钮走同一套函数。
 el('nav-help').addEventListener('click', openHelp);
+el('nav-feedback').addEventListener('click', () => void openFeedback());
+el('feedback-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void guard('提交反馈', submitFeedback);
+});
+el('feedback-cancel').addEventListener('click', closeFeedback);
 el('back-from-help').addEventListener('click', closeHelp);
 el('help-check-update').addEventListener('click', () => void checkUpdate({ auto: false }));
 el('help-download-update').addEventListener('click', () =>
@@ -2765,6 +2837,10 @@ api.onMenuCommand((command) => {
   if (command === 'update') {
     if (state.user) openHelp();
     void checkUpdate({ auto: false });
+    return;
+  }
+  if (command === 'feedback') {
+    void openFeedback();
   }
 });
 

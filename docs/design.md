@@ -2297,3 +2297,52 @@ deleted --(到期后台维护 / PurgeRepo: 仅 admin)--> 物理删除（行不�
   「稍后提醒」记住当前版本；
 - 手工：`vcs serve` + 上传 3 MB 安装包 → 客户端 `checkClientUpdate('darwin','0.1.0')` 命中 0.2.0 →
   流式下载进度到 100% → blake3 与服务端 `content_hash` 一致。
+
+---
+
+## 47. 客户端意见反馈（2026-12-02）
+
+桌面端要有一个「说问题」的地方。做成工单系统太重（状态机、通知、SLA 全都要维护），
+做成一句「有问题发邮件」又没人知道发给谁。所以只做一张单据：**提交 → 管理端看 → 点掉**。
+
+### 47.1 链路
+
+| 环节 | 做法 | 理由 |
+| --- | --- | --- |
+| 入口 | 左下角「意见反馈」+ 菜单「帮助 → 意见反馈…」，同一个弹窗 | 和帮助一样，两处入口对应用户的两种习惯；不占 tab、不打断当前工作副本 |
+| 提交 | `ClientFeedbackService.SubmitFeedback`（gRPC，**需要登录**） | 服务端要记「谁提的」，才回得了信；也顺手挡住了匿名刷屏 |
+| 元信息 | 版本号 / 平台由主进程补齐，账号由 token 决定 | 界面填不了、也填不错；用户不需要知道自己在哪个平台 |
+| 查看 | `GET /api/client-feedback?handled=pending\|handled\|all` | 管理端只读列表，默认只看待处理 |
+| 处理 | `POST /api/client-feedback/:id/handled`、`DELETE /api/client-feedback/:id` | 「标记已处理」= 勾掉待办，误点可重新打开；确认无用再删 |
+
+### 47.2 数据与展示
+
+`client_feedback` 一张表：`user_id` 用于追溯，`username` / `display_name` 存**提交时的快照**——
+账号后来改名或被停用，「当时是谁提的」仍然看得到。`handled_by` 落库存 user_id（与审计一致），
+读取时用子查询换成用户名（`COALESCE` 找不到再退回 id），管理端不该对着 `u_xxx` 猜是谁处理的。
+
+正文按纯文本渲染（`white-space: pre-wrap` + `word-break`），不解析 Markdown：反馈里出现
+`<script>` 或奇怪缩进时，最安全的做法就是原样显示。字数上限 4000 字，联系方式 200 字，
+类型只接受 `bug` / `idea` / `other`。
+
+**5 秒节流**：同一账号 5 秒内只收一条。它同时挡住了连点、网络重试和最简单的脚本刷屏，
+且正常手速不会触发；被拒时返回 `INVALID_ARGUMENT` + 可读原因。
+
+### 47.3 刻意不做的
+
+- 不做「已回复」状态与站内通知：没有可靠的通知渠道（客户端不常驻），半套通知比没有更糟；
+- 不做附件上传：反馈里贴日志的需求可以用联系方式解决，附件会引入另一套存储与清理；
+- 不在桌面端展示「我的反馈」历史：反馈是单向的，管理端处理完也不会回写状态。
+
+### 47.4 验收
+
+- `lifecycle.rs::client_feedback_is_recorded_with_snapshot_and_handled_by_admin`：提交保存快照、
+  普通用户读列表被拒、管理员可标记 / 重新统计 / 删除；
+- `lifecycle.rs::client_feedback_rejects_bad_input_and_flooding`：未知类型、空内容、超长、
+  5 秒内第二条全部拒绝；
+- `e2e.rs::client_feedback_requires_login_and_reaches_admin_view`：没带 token 是 `UNAUTHENTICATED`、
+  正常提交返回 id、未知类型是业务错误、管理端视角能看到提交人与内容；
+- `smoke-admin.cjs`：概览带 `pending_feedback`；列表初始为空、未登录 401；用桌面端编译好的
+  gRPC 客户端真提交一条 → 待处理 1 条 → 标记已处理 → 待处理 0 / 已处理 1 → 删除后清空
+  （缺 `desktop/dist` 时跳过数据链路，路由与鉴权照测）；
+- `smoke-ui.cjs`：弹窗能开、正常提交后关闭并清空、提示「反馈已提交」，内容过短被拦下且弹窗不关。

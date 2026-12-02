@@ -1587,3 +1587,60 @@ async fn client_release_is_pushed_and_streams_back() {
         .await
         .is_ok());
 }
+
+/// 意见反馈：必须带登录态，落库后管理端能看到「谁提的 + 什么内容」。
+#[tokio::test]
+async fn client_feedback_requires_login_and_reaches_admin_view() {
+    use vcs_proto::vcs::repo::v1::client_feedback_service_client::ClientFeedbackServiceClient;
+
+    let h = Harness::start("client-feedback").await;
+    let token = login(&h, "alice", PASSWORD).await;
+    let mut client = ClientFeedbackServiceClient::new(h.channel().await);
+
+    let request = |category: &str, content: &str| {
+        Request::new(pb::SubmitClientFeedbackRequest {
+            category: category.into(),
+            content: content.into(),
+            contact: "alice@example.com".into(),
+            app_version: "0.1.0".into(),
+            platform: "darwin".into(),
+        })
+    };
+
+    // 没带凭证：传输层 UNAUTHENTICATED，客户端据此提示「先登录」。
+    let err = client
+        .submit_feedback(request("bug", "没有登录也能提吗"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), tonic::Code::Unauthenticated);
+
+    let resp = client
+        .submit_feedback(bearer(request("bug", "更新大文件时卡住了"), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(resp.status.unwrap().code, pb::ErrorCode::Ok as i32);
+    assert!(!resp.feedback_id.is_empty(), "应返回反馈 id");
+
+    // 未知类型是业务错误：正常返回，错误码在 Status 里。
+    let resp = client
+        .submit_feedback(bearer(request("praise", "很好"), &token))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(
+        resp.status.unwrap().code,
+        pb::ErrorCode::InvalidArgument as i32
+    );
+
+    let guard = h.store.lock().unwrap();
+    let session = guard.authenticate(&token).unwrap();
+    let items = guard
+        .list_client_feedback(&session, Some(false), 10)
+        .unwrap();
+    assert_eq!(items.len(), 1, "只有合法的那一条应该落库");
+    assert_eq!(items[0].content, "更新大文件时卡住了");
+    assert_eq!(items[0].username, "alice");
+    assert_eq!(items[0].contact, "alice@example.com");
+    assert_eq!(items[0].platform, "darwin");
+}

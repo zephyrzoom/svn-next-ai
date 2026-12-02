@@ -19,6 +19,15 @@ const path = require('node:path');
 const ROOT = path.resolve(__dirname, '..', '..');
 const BIN = path.join(ROOT, 'target', 'debug', 'vcs');
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'vcs-admin-smoke-'));
+// 反馈只能由登录用户经 gRPC 提交（管理端没有任何「代写」接口），所以这里复用
+// 桌面端编译好的客户端制造数据。缺 dist 时跳过数据链路断言（cargo test 的
+// e2e 已覆盖同一条路径），路由与鉴权仍然照测。
+let VcsClientClass = null;
+try {
+  ({ VcsClient: VcsClientClass } = require(path.join(__dirname, '..', 'dist', 'main', 'client.js')));
+} catch {
+  VcsClientClass = null;
+}
 const STORE = path.join(WORK, 'store');
 const PASSWORD = 'Abcdef1!';
 
@@ -151,6 +160,7 @@ async function main() {
     step('磁盘容量与扩容审批视图');
     // 概览里的容量必须是数据卷的真实数字，不是按仓库计量出来的账。
     res = await api(base, '/api/overview', { token });
+    check(typeof res.data.data.pending_feedback === 'number', '概览应带待处理反馈数');
     check(
       res.status === 200 && res.data.data.storage && res.data.data.storage.total_bytes > 0,
       '概览应带出数据卷真实容量',
@@ -290,7 +300,57 @@ async function main() {
     res = await api(base, '/api/client-releases');
     check(res.status === 401, '未登录不应能管理客户端版本');
 
-    process.stdout.write('\n✓ Web 管理端冒烟通过（页面 / 鉴权 / 审批 / 仓库 / 用户 / 配额 / 客户端版本 / 治理）\n');
+    step('客户端意见反馈');
+    res = await api(base, '/api/client-feedback', { token });
+    check(res.status === 200 && res.data.ok, '反馈列表接口应可用');
+    check(Array.isArray(res.data.data.items) && res.data.data.items.length === 0, '初始应没有反馈');
+    res = await api(base, '/api/client-feedback');
+    check(res.status === 401, '未登录不应能查看反馈');
+
+    if (VcsClientClass) {
+      const grpc = new VcsClientClass(`127.0.0.1:${grpcPort}`);
+      try {
+        await grpc.login('alice', PASSWORD, 'LOCAL', false);
+        const feedbackId = await grpc.submitFeedback({
+          category: 'bug',
+          content: '冒烟反馈：更新大文件时进度卡住',
+          contact: 'alice@example.com',
+          appVersion: '0.1.0',
+          platform: 'darwin',
+        });
+        check(feedbackId.startsWith('fb_'), `应返回反馈 id，实际 ${feedbackId}`);
+
+        res = await api(base, '/api/client-feedback?handled=pending', { token });
+        check(res.data.data.items.length === 1, '待处理列表应有 1 条');
+        check(res.data.data.pending === 1, '待处理计数应为 1');
+        const row = res.data.data.items[0];
+        check(row.username === 'alice' && row.display_name === '管理员', '反馈应记录提交人快照');
+        check(row.content.includes('进度卡住'), '反馈内容应原样返回');
+        check(row.platform === 'darwin' && row.app_version === '0.1.0', '应带版本与平台');
+
+        res = await api(base, `/api/client-feedback/${encodeURIComponent(feedbackId)}/handled`, {
+          method: 'POST', token, body: { handled: true },
+        });
+        check(res.status === 200 && res.data.ok, '标记已处理失败');
+        res = await api(base, '/api/client-feedback', { token });
+        check(res.data.data.pending === 0, '标记后待处理应为 0');
+        res = await api(base, '/api/client-feedback?handled=handled', { token });
+        check(res.data.data.items.length === 1, '已处理列表应有 1 条');
+
+        res = await api(base, `/api/client-feedback/${encodeURIComponent(feedbackId)}`, {
+          method: 'DELETE', token,
+        });
+        check(res.status === 200 && res.data.ok, '删除反馈失败');
+        res = await api(base, '/api/client-feedback', { token });
+        check(res.data.data.items.length === 0, '删除后列表应为空');
+      } finally {
+        grpc.close();
+      }
+    } else {
+      process.stdout.write('  （缺少 desktop/dist，跳过反馈数据链路断言）\n');
+    }
+
+    process.stdout.write('\n✓ Web 管理端冒烟通过（页面 / 鉴权 / 审批 / 仓库 / 用户 / 配额 / 客户端版本 / 反馈 / 治理）\n');
   } finally {
     server.kill();
     fs.rmSync(WORK, { recursive: true, force: true });

@@ -37,6 +37,8 @@ pub struct AdminOverview {
     pub purged_pending: i64,
     /// 回收站里的仓库数（已注销、尚未彻底删除）。
     pub deleted_repos: i64,
+    /// 桌面端提交、管理员还没处理的反馈条数。
+    pub pending_feedback: i64,
 }
 
 impl ServerStore {
@@ -76,6 +78,8 @@ impl ServerStore {
                 .admin_count("SELECT COUNT(*) FROM purged_paths WHERE state = 'pending'")?,
             deleted_repos: self
                 .admin_count("SELECT COUNT(*) FROM repos WHERE status = 'deleted'")?,
+            pending_feedback: self
+                .admin_count("SELECT COUNT(*) FROM client_feedback WHERE handled_at IS NULL")?,
         })
     }
 

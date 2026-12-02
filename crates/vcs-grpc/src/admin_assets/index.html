@@ -46,6 +46,7 @@
           <button class="nav-item" data-view="ldap">目录设置</button>
           <div class="nav-group">分发</div>
           <button class="nav-item" data-view="clients">客户端版本</button>
+          <button class="nav-item" data-view="feedback">意见反馈</button>
           <div class="nav-group">治理</div>
           <button class="nav-item" data-view="space">空间治理</button>
         </nav>
@@ -271,6 +272,28 @@
                 </table>
               </div>
               <p class="hint">「推送中」= 该平台当前会被下发的版本（版本号最高且未撤回）。撤销的版本仍保留文件，方便回滚排查。</p>
+            </div>
+          </section>
+
+          <!-- 意见反馈：桌面端提交的单据，管理员看完点「标记已处理」或直接删除 -->
+          <section class="view hidden" id="view-feedback">
+            <div class="page-head">
+              <h2>意见反馈 <span id="feedback-pending" class="muted"></span></h2>
+              <div class="row">
+                <div class="segmented" id="feedback-mode">
+                  <button class="seg active" data-mode="pending" type="button">待处理</button>
+                  <button class="seg" data-mode="handled" type="button">已处理</button>
+                  <button class="seg" data-mode="all" type="button">全部</button>
+                </div>
+                <button id="refresh-feedback" class="ghost">刷新</button>
+              </div>
+            </div>
+            <div class="card">
+              <p class="muted">
+                来自桌面端左下角「意见反馈」与菜单「帮助 → 意见反馈…」。内容按纯文本原样展示，
+                不解析 Markdown；「标记已处理」只是勾掉待办，不会通知提交人。
+              </p>
+              <div id="feedback-list" class="list"></div>
             </div>
           </section>
 

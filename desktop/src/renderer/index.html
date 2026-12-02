@@ -85,6 +85,7 @@
           <button id="nav-new-repo" class="nav-add" type="button">＋ 申请新建仓库</button>
           <!-- 左下角：帮助入口与身份区。帮助页是客户端里唯一的「说明书」，菜单里也有同一个入口 -->
           <button id="nav-help" class="nav-help" type="button">帮助 · 版本说明</button>
+          <button id="nav-feedback" class="nav-help" type="button">意见反馈</button>
           <!-- 左下角身份区：只留姓名与退出登录，不展示角色、会话到期等细节 -->
           <div class="nav-user">
             <span id="who" class="who"></span>
@@ -669,6 +670,41 @@
           <button id="update-modal-open" class="ghost hidden" type="button">打开安装包</button>
           <button id="update-modal-later" class="ghost" type="button">稍后提醒</button>
         </div>
+      </div>
+    </div>
+
+    <!-- 意见反馈：左下角入口与菜单「帮助 → 意见反馈…」都打开这一个弹窗 -->
+    <div id="feedback-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
+      <div class="modal-card">
+        <h2 id="feedback-title">意见反馈</h2>
+        <p class="muted">
+          说清遇到的问题或想要的功能。反馈会连同当前客户端版本与服务端账号一起提交，管理员在 Web 管理端查看。
+        </p>
+        <form id="feedback-form" class="feedback-form">
+          <label>类型
+            <select id="feedback-category">
+              <option value="bug" selected>问题反馈</option>
+              <option value="idea">功能建议</option>
+              <option value="other">其他</option>
+            </select>
+          </label>
+          <label>内容
+            <textarea
+              id="feedback-content"
+              rows="6"
+              maxlength="4000"
+              placeholder="例如：更新大文件时进度卡在 40%，重启后又正常；希望「更新」能显示剩余时间。"
+            ></textarea>
+          </label>
+          <label>联系方式（可选）
+            <input id="feedback-contact" placeholder="邮箱 / 微信，方便管理员回复" spellcheck="false" />
+          </label>
+          <p id="feedback-meta" class="hint"></p>
+          <div class="row">
+            <button id="feedback-submit" class="primary" type="submit">提交反馈</button>
+            <button id="feedback-cancel" class="ghost" type="button">取消</button>
+          </div>
+        </form>
       </div>
     </div>
 

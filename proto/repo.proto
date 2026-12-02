@@ -1205,7 +1205,32 @@ message ClientReleaseChunk {
   string content_hash = 5;
 }
 
+// ---------------- 客户端意见反馈 ----------------
+//
+// 桌面端左下角 / 菜单「帮助 → 意见反馈…」提交，管理端「意见反馈」页查看与处理。
+// 只有提交走 gRPC（需要登录态，服务端要记下是谁提的）；查看与标记处理都在
+// HTTP 管理端，走管理员门。
+
+message SubmitClientFeedbackRequest {
+  // bug（问题反馈）/ idea（功能建议）/ other（其他）
+  string category = 1;
+  string content = 2;      // 正文，服务端限制 4000 字
+  string contact = 3;      // 可选联系方式，便于管理员回复
+  string app_version = 4;  // 客户端版本（app.getVersion()）
+  string platform = 5;     // darwin / windows / linux
+}
+
+message SubmitClientFeedbackResponse {
+  Status status = 1;
+  string feedback_id = 2;
+}
+
 // ---------------- 服务 ----------------
+
+service ClientFeedbackService {
+  // 需要登录：服务端按 Bearer token 记录提交人（用户名 + 姓名快照）。
+  rpc SubmitFeedback(SubmitClientFeedbackRequest) returns (SubmitClientFeedbackResponse);
+}
 
 service ClientUpdateService {
   rpc CheckClientUpdate(CheckClientUpdateRequest) returns (CheckClientUpdateResponse);

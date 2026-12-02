@@ -176,7 +176,7 @@ function setView(view) {
   const loaders = {
     overview: loadOverview, approvals: loadApprovals, users: loadUsers,
     repos: loadRepos, quota: loadQuota, ldap: loadLdap, space: loadSpace,
-    clients: loadClients,
+    clients: loadClients, feedback: loadFeedback,
   };
   if (loaders[view]) void act(loaders[view]);
 }
@@ -223,6 +223,7 @@ async function loadOverview() {
     ['待审批注册', data.pending_registrations, '需要管理员处理', data.pending_registrations > 0],
     ['待审批建库', data.pending_repo_requests, '需要管理员处理', data.pending_repo_requests > 0],
     ['待审批扩容', data.pending_quota_requests, '每次 +10 GiB', data.pending_quota_requests > 0],
+    ['待处理反馈', data.pending_feedback, '来自桌面端「意见反馈」', data.pending_feedback > 0],
     // 磁盘是真实容量：按仓库计量的用量算的是「账」，跨仓库共享的内容会各记一份；
     // 这块盘还剩多少才是审批扩容时的硬约束。
     [
@@ -244,6 +245,7 @@ async function loadOverview() {
   if (data.pending_registrations) todo.push(`${data.pending_registrations} 条注册申请待审批`);
   if (data.pending_repo_requests) todo.push(`${data.pending_repo_requests} 条建库申请待审批`);
   if (data.pending_quota_requests) todo.push(`${data.pending_quota_requests} 条扩容申请待审批`);
+  if (data.pending_feedback) todo.push(`${data.pending_feedback} 条客户端反馈待处理`);
   $('todo').innerHTML = todo.length
     ? todo.map((text) => `<span class="pill">${esc(text)}</span>`).join('')
     : empty('当前没有待办事项');
@@ -992,6 +994,83 @@ $('upload-release-form').addEventListener('submit', (event) => {
     toast('已取消上传');
   });
   xhr.send(body);
+});
+
+/* ---------------- 意见反馈 ---------------- */
+
+const FEEDBACK_CATEGORY = { bug: '问题反馈', idea: '功能建议', other: '其他' };
+const FEEDBACK_PLATFORM = { darwin: 'macOS', windows: 'Windows', linux: 'Linux' };
+
+let feedbackMode = 'pending';
+let feedbackRows = [];
+
+function feedbackItem(row) {
+  const handled = row.handled_at != null;
+  const badge = handled
+    ? '<span class="badge ok">已处理</span>'
+    : '<span class="badge warn">待处理</span>';
+  const contact = row.contact ? ` · 联系方式 ${esc(row.contact)}` : '';
+  const version = row.app_version ? ` · v${esc(row.app_version)}` : '';
+  const platform = row.platform
+    ? ` · ${esc(FEEDBACK_PLATFORM[row.platform] || row.platform)}`
+    : '';
+  return `<div class="feedback-item" data-id="${esc(row.feedback_id)}">
+    <div class="main">
+      <div class="head">
+        <span class="who">${esc(FEEDBACK_CATEGORY[row.category] || row.category)}</span>
+        ${badge}
+        <span class="meta">${esc(row.display_name || row.username)}（${esc(row.username)}） · ${esc(fmtTime(row.created_at))}${version}${platform}${contact}</span>
+      </div>
+      <p class="body">${esc(row.content)}</p>
+      ${handled ? `<p class="meta">由 ${esc(row.handled_by || '管理员')} 于 ${esc(fmtTime(row.handled_at))} 标记已处理</p>` : ''}
+    </div>
+    <div class="actions">
+      <button class="ghost" data-act="handled" data-handled="${handled ? '0' : '1'}">${handled ? '重新打开' : '标记已处理'}</button>
+      <button class="ghost danger" data-act="delete">删除</button>
+    </div>
+  </div>`;
+}
+
+async function loadFeedback() {
+  const filter = feedbackMode === 'all' ? 'all' : feedbackMode;
+  const data = await get(`/client-feedback?handled=${encodeURIComponent(filter)}`);
+  feedbackRows = data.items || [];
+  $('feedback-pending').textContent = data.pending ? `（${data.pending} 条待处理）` : '';
+  $('feedback-list').innerHTML = feedbackRows.length
+    ? feedbackRows.map(feedbackItem).join('')
+    : empty(feedbackMode === 'pending' ? '没有待处理的反馈' : '暂无反馈');
+}
+
+$('refresh-feedback').addEventListener('click', () => void act(loadFeedback));
+
+$('feedback-mode').addEventListener('click', (event) => {
+  const button = event.target.closest('.seg');
+  if (!button) return;
+  feedbackMode = button.dataset.mode;
+  document.querySelectorAll('#feedback-mode .seg').forEach((node) => {
+    node.classList.toggle('active', node === button);
+  });
+  void act(loadFeedback);
+});
+
+$('feedback-list').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-act]');
+  if (!button) return;
+  const id = button.closest('.feedback-item').dataset.id;
+  const row = feedbackRows.find((item) => item.feedback_id === id);
+  if (!row) return;
+  void act(async () => {
+    if (button.dataset.act === 'handled') {
+      const handled = button.dataset.handled === '1';
+      await post(`/client-feedback/${encodeURIComponent(id)}/handled`, { handled });
+      toast(handled ? '已标记为处理完成' : '已重新打开');
+    } else {
+      if (!window.confirm('删除这条反馈？删除后无法恢复。')) return;
+      await del(`/client-feedback/${encodeURIComponent(id)}`);
+      toast('已删除');
+    }
+    await loadFeedback();
+  });
 });
 
 /* ---------------- 空间治理 ---------------- */

@@ -10,7 +10,13 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-import { VcsError, VcsClient, type ClientReleaseDto, type UserInfo } from './client';
+import {
+  VcsError,
+  VcsClient,
+  type ClientFeedbackInput,
+  type ClientReleaseDto,
+  type UserInfo,
+} from './client';
 import {
   checkoutRepo,
   commitWorkingCopy,
@@ -121,7 +127,7 @@ let mainWindow: BrowserWindow | null = null;
 // ---------------- 应用菜单 ----------------
 
 /** 菜单项 → 渲染层的一个动作。窗口可能还没建好（启动瞬间），丢了也不会出事。 */
-function sendMenuCommand(command: 'help' | 'update'): void {
+function sendMenuCommand(command: 'help' | 'update' | 'feedback'): void {
   const win = BrowserWindow.getFocusedWindow() ?? mainWindow;
   if (win && !win.isDestroyed()) win.webContents.send('app:menu', command);
 }
@@ -180,6 +186,10 @@ function buildMenu(): void {
       {
         label: '检查更新…',
         click: () => sendMenuCommand('update'),
+      },
+      {
+        label: '意见反馈…',
+        click: () => sendMenuCommand('feedback'),
       },
       { type: 'separator' },
       { label: '关于 svn-next', click: () => void showAbout() },
@@ -613,7 +623,28 @@ ipcMain.handle('vcs:purge', (_event, repoId: string, paths: string[], reason = '
   wrap(async () => requireClient().purge(repoId, paths, reason)),
 );
 
-// ---------------- 应用信息与客户端更新 ----------------
+// ---------------- 应用信息、意见反馈与客户端更新 ----------------
+
+/**
+ * 提交意见反馈。不需要界面传版本号与平台：主进程自己知道，界面没法填错。
+ * 必须已登录——服务端按 Bearer token 记提交人，没登录直接报错让用户先登录。
+ */
+ipcMain.handle('vcs:submitFeedback', (_event, input: ClientFeedbackInput) =>
+  wrap(async () => {
+    const active = requireClient();
+    if (!input || !String(input.content || '').trim()) {
+      throw new Error('请填写反馈内容');
+    }
+    const feedbackId = await active.submitFeedback({
+      category: String(input.category || 'other'),
+      content: String(input.content),
+      contact: String(input.contact || ''),
+      appVersion: currentVersion(),
+      platform: hostPlatform(),
+    });
+    return { feedbackId };
+  }),
+);
 
 /**
  * 版本检查 / 下载用哪个地址。优先当前登录地址，其次上次登录留下的地址，

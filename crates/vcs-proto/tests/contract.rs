@@ -66,6 +66,13 @@ fn all_services_are_generated() {
         _c: pb::client_update_service_client::ClientUpdateServiceClient<tonic::transport::Channel>,
     ) {
     }
+    // 意见反馈：提交需要登录，查看在 HTTP 管理端。
+    fn _feedback(
+        _c: pb::client_feedback_service_client::ClientFeedbackServiceClient<
+            tonic::transport::Channel,
+        >,
+    ) {
+    }
 }
 
 #[test]
