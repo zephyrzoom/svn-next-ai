@@ -215,13 +215,23 @@ $('nav').addEventListener('click', (event) => {
 
 async function loadOverview() {
   const data = await get('/overview');
+  const disk = data.storage || {};
   const cards = [
     ['账号', data.users, `其中 ${data.active_users} 个可用`],
     ['仓库', data.repos, `其中 ${data.active_repos} 个启用`],
     ['待审批注册', data.pending_registrations, '需要管理员处理', data.pending_registrations > 0],
     ['待审批建库', data.pending_repo_requests, '需要管理员处理', data.pending_repo_requests > 0],
     ['待审批扩容', data.pending_quota_requests, '每次 +10 GiB', data.pending_quota_requests > 0],
-    ['CAS 对象', data.objects, humanBytes(data.object_bytes)],
+    // 磁盘是真实容量：按仓库计量的用量算的是「账」，跨仓库共享的内容会各记一份；
+    // 这块盘还剩多少才是审批扩容时的硬约束。
+    [
+      '磁盘已用',
+      disk.total_bytes ? humanBytes(disk.used_bytes) : '—',
+      disk.total_bytes
+        ? `可用 ${humanBytes(disk.available_bytes)} / 共 ${humanBytes(disk.total_bytes)}`
+        : '无法读取数据卷容量',
+    ],
+    ['CAS 对象', data.objects, `物理占用 ${humanBytes(data.object_bytes)}`],
     ['待转正清理', data.purged_pending, '宽限期内的回收站记录'],
   ];
   $('stats').innerHTML = cards.map(([name, num, note, alert]) => `
@@ -638,7 +648,7 @@ async function loadRepoDetail() {
         <button class="mini danger" data-action="member-remove">移除</button>
       </div>
     </div>`).join('') : empty('还没有成员');
-  $('repo-usage').textContent = `已用 ${humanBytes(quota.usage.used_bytes)} / 上限 ${humanBytes(quota.effective.bytes)}（${esc(quota.effective.source)}）`;
+  $('repo-usage').textContent = `已用 ${humanBytes(quota.usage.used_bytes)} / 上限 ${humanBytes(quota.effective.bytes)}（${esc(quota.effective.source)}；本仓库计量，含历史，跨仓库共享内容各记一份）`;
   setQuotaGb('repo-quota-gb', quota.quota_bytes);
 }
 

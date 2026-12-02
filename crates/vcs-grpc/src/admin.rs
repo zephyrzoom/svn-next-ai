@@ -580,7 +580,18 @@ async fn overview(State(state): State<AdminState>, headers: HeaderMap) -> Respon
         Err(resp) => return resp,
     };
     run(&state, move |store| {
-        Ok(overview_json(&store.admin_overview(&session)?))
+        let mut value = overview_json(&store.admin_overview(&session)?);
+        // 概览同时给出数据卷的真实容量：按仓库计量的用量会被回收站 / 共享内容放大或缩小，
+        // 真正决定「还能不能扩容」的是这块盘还剩多少。探测失败不该把整个概览拖垮，
+        // 界面在拿不到数字时显示「—」。
+        if let Value::Object(ref mut map) = value {
+            let storage = store
+                .storage_capacity()
+                .map(|cap| storage_json(&cap))
+                .unwrap_or(Value::Null);
+            map.insert("storage".into(), storage);
+        }
+        Ok(value)
     })
     .await
 }

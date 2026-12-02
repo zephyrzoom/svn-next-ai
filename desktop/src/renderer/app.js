@@ -124,14 +124,12 @@ const state = {
    */
   cleanup: {
     open: false,
-    /** 面板里展示的路径：HEAD 的树，勾了「含历史」再并上历史删除路径。 */
+    /** 面板里展示的路径：HEAD 的树 + 历史里删掉但内容还在的路径。 */
     paths: [],
     /** 只在 HEAD 里存在的路径，用来判断一次删除是不是纯清理历史。 */
     headPaths: [],
     /** 历史里删掉、HEAD 里已经看不到的路径。 */
     deleted: new Set(),
-    /** 默认就带上历史：只删 HEAD 是「看起来删了、磁盘没腾」的主要来源。 */
-    history: true,
     checked: new Set(),
     expanded: new Set(),
     repoId: null,
@@ -572,12 +570,10 @@ async function selectRepo(repoId) {
   state.cleanup.paths = [];
   state.cleanup.headPaths = [];
   state.cleanup.deleted = new Set();
-  state.cleanup.history = true;
   state.cleanup.checked = new Set();
   state.cleanup.expanded = new Set();
   state.cleanup.repoId = null;
   state.cleanup.busy = false;
-  el('cleanup-history').checked = true;
   el('cleanup-picker').classList.add('hidden');
   el('cleanup-open').textContent = '选择目录或文件';
   el('cleanup-result').textContent = '';
@@ -1660,27 +1656,26 @@ async function loadCleanupTree(force = false) {
   renderCleanupTree();
   const head = unwrap(await api.tree(repo.repoId), '读取仓库目录');
   state.cleanup.headPaths = Array.isArray(head) ? head : [];
-  state.cleanup.deleted = new Set();
-  let shown = state.cleanup.headPaths;
-  if (state.cleanup.history) {
-    const deleted = unwrap(await api.deletedPaths(repo.repoId), '读取历史删除路径');
-    state.cleanup.deleted = new Set(Array.isArray(deleted) ? deleted : []);
-    shown = [...new Set([...state.cleanup.headPaths, ...state.cleanup.deleted])];
-    // 历史路径默认展开：它们本来就不在任何目录树里，不展开等于没显示。
-    for (const path of state.cleanup.deleted) {
-      const parts = String(path).split('/');
-      parts.pop();
-      let prefix = '';
-      for (const part of parts) {
-        prefix = prefix ? `${prefix}/${part}` : part;
-        state.cleanup.expanded.add(prefix);
-      }
+  // 历史里删掉、HEAD 里看不到的路径也要列出来：它们的内容仍被旧版本引用着，
+  // 不摆出来用户就没法把「删了但容量没降」的那份清掉。彻底删除后这些路径
+  // 会从列表里消失（服务端过滤 active 标记），不需要任何开关。
+  const deleted = unwrap(await api.deletedPaths(repo.repoId), '读取历史删除路径');
+  state.cleanup.deleted = new Set(Array.isArray(deleted) ? deleted : []);
+  const shown = [...new Set([...state.cleanup.headPaths, ...state.cleanup.deleted])];
+  // 历史路径默认展开：它们本来就不在任何目录树里，不展开等于没显示。
+  for (const path of state.cleanup.deleted) {
+    const parts = String(path).split('/');
+    parts.pop();
+    let prefix = '';
+    for (const part of parts) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      state.cleanup.expanded.add(prefix);
     }
   }
   state.cleanup.paths = shown;
   state.cleanup.loading = false;
-  // 面板里看不到的勾选必须一起丢掉：否则用户关掉「含历史」后，
-  // 上一次勾中的历史路径还会被悄悄提交上去。
+  // 面板里看不到的勾选必须一起丢掉：否则上一次勾中的历史路径（比如已经删掉的）
+  // 还会被悄悄提交上去。
   const visible = (path) =>
     state.cleanup.paths.some((item) => item === path || item.startsWith(`${path}/`));
   state.cleanup.checked = new Set([...state.cleanup.checked].filter(visible));
@@ -1738,17 +1733,18 @@ async function purgeCleanup() {
     state.cleanup.checked = new Set();
     state.cleanup.paths = [];
     const keptBy = Array.isArray(outcome.keptBy) ? outcome.keptBy : [];
-    const keptNote = freed === 0
-      ? keptBy.length
-        ? `（物理字节没有回收：内容仍被 ${keptBy.slice(0, 3).join('、')}` +
-          `${keptBy.length > 3 ? ' 等' : ''} 引用，去那个仓库的「清理空间」勾上「含历史中已删除」再删一次。）`
-        : '（本仓库的账已经扣掉了，但物理副本要等最后一个引用消失才回收。）'
+    const keptNote = keptBy.length
+      ? `仍有内容被 ${keptBy.slice(0, 3).join('、')}${keptBy.length > 3 ? ' 等' : ''} 引用，` +
+        '物理副本要等最后一个引用消失才会回收。'
       : '';
+    const freedNote = freed > 0 ? `，本次释放 ${humanBytes(freed)}` : '';
+    // 容量永远按「删除后」显示：本仓库的账当场扣掉，与物理磁盘是否已回收无关；
+    // 物理占用由管理端按对象池真实字节数查看。
     el('cleanup-result').textContent =
-      `已彻底删除 ${paths.length} 项${historyOnly ? '历史内容' : ''}，` +
-      `${historyOnly ? '未产生新版本' : `生成 r${outcome.newRev}`}，释放 ${humanBytes(freed)}。` +
-      keptNote;
-    banner(`已彻底删除，释放 ${humanBytes(freed)}`);
+      `已彻底删除 ${paths.length} 项${historyOnly ? '历史内容' : ''}` +
+      `${historyOnly ? '，未产生新版本' : `，生成 r${outcome.newRev}`}${freedNote}。` +
+      `${keptNote}当前已用 ${humanBytes(after.usedBytes)} / 配额上限 ${humanBytes(after.limitBytes)}。`;
+    banner(`已彻底删除，当前已用 ${humanBytes(after.usedBytes)} / 上限 ${humanBytes(after.limitBytes)}`);
     await guard('读取仓库目录', () => loadCleanupTree(true));
   } finally {
     state.cleanup.busy = false;
@@ -2413,10 +2409,6 @@ el('cleanup-open').addEventListener('click', () => {
   else openCleanupPicker();
 });
 el('cleanup-close').addEventListener('click', closeCleanupPicker);
-el('cleanup-history').addEventListener('change', (event) => {
-  state.cleanup.history = event.target.checked;
-  void guard('读取仓库目录', () => loadCleanupTree(true));
-});
 el('cleanup-purge').addEventListener('click', () => void guard('彻底删除', purgeCleanup));
 el('delete-repo').addEventListener('click', () => void guard('注销仓库', deleteCurrentRepo));
 el('disconnect').addEventListener('click', () => void guard('退出登录', disconnect));

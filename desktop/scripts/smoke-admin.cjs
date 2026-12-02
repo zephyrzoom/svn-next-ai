@@ -146,6 +146,12 @@ async function main() {
     }
 
     step('磁盘容量与扩容审批视图');
+    // 概览里的容量必须是数据卷的真实数字，不是按仓库计量出来的账。
+    res = await api(base, '/api/overview', { token });
+    check(
+      res.status === 200 && res.data.data.storage && res.data.data.storage.total_bytes > 0,
+      '概览应带出数据卷真实容量',
+    );
     res = await api(base, '/api/repo-expansions?state=pending', { token });
     check(res.status === 200 && Array.isArray(res.data.data.items), '扩容申请列表结构不对');
     check(res.data.data.storage.total_bytes > 0, '扩容审批页应带出磁盘容量');
